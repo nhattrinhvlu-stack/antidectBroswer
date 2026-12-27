@@ -21,3 +21,5 @@ Thêm card đồ họa: thêm dòng vào `src/core/gpus.ts`, không phải build
 `patches/` lấy từ fingerprint-chromium 148 (BSD-3).
 
 `port_mobile_scale.py` (27/12/2026): hồ sơ điện thoại đặt lại tỉ lệ thu phóng ở mọi lần tải trang. Trước đó mở lại đúng địa chỉ đang xem trên trang không có thẻ viewport thì tỉ lệ bị tính theo cửa sổ Windows (0,51 thay vì 0,40), khung nhìn lệch và `click()` của kịch bản rơi sai chỗ. Có phép thử trong `tests/e2e-mobile.test.ts`. Đã build vào `.data/engines`, chưa cài vào app.
+
+`port_screen.py` (27/12/2026): `--fingerprint-screen=rộng,cao,thanh_tác_vụ` cho hồ sơ máy tính. Trình duyệt báo cho trang đúng một màn hình cỡ đó và giới hạn cửa sổ trong vùng làm việc của nó. Test: `tests/e2e-screen.test.ts`.

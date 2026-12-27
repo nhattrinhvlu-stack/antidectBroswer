@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { compareVersions, Engines } from './engine.ts';
+import { pickScreen } from './identity.ts';
 import { launch, dirInUse, stop, type Session } from './launcher.ts';
 import { GEO_URLS, NORD_HOSTS, isNord, lookupGeo, parseProxy, startRelay } from './proxy.ts';
 import { Store } from './store.ts';
@@ -33,7 +34,15 @@ export class Service {
     const out = Array.from({ length: count }, (_, i) => this.store.createProfile({ engine: this.defaultEngine(), ...edit, name: count === 1 ? base : `${base} ${String(i + 1).padStart(w, '0')}` }));
     this.onChange(); return out;
   }
-  clone(id: string) { const { seed: _s, gpu: _g, webglImage: _w, phone, id: _i, createdAt: _c, name, ...rest } = this.store.profile(id); return this.create({ ...rest, device: phone ? 'android' : 'desktop', name: name + ' (bản sao)' })[0]!; }
+  /** Chia proxy cho các hồ sơ chưa có proxy, ưu tiên proxy đang ít hồ sơ dùng nhất. Hồ sơ đã có proxy thì giữ nguyên, vì đổi proxy là đổi IP của tài khoản đang đăng nhập. */
+  spreadProxies(ids: string[]): { assigned: number; kept: number; maxShare: number } {
+    const proxies = this.store.proxies(); if (!proxies.length) throw new Error('Chưa có proxy nào. Vào mục Proxy để thêm trước.');
+    const use = new Map(proxies.map((x) => [x.id, 0])); for (const p of this.store.profiles()) if (p.proxyId && use.has(p.proxyId)) use.set(p.proxyId, use.get(p.proxyId)! + 1);
+    let assigned = 0, kept = 0;
+    for (const id of ids) { const p = this.store.profile(id); if (p.proxyId) { kept++; continue; } const [best] = [...use.entries()].sort((a, b) => a[1] - b[1])[0]!; this.store.updateProfile(id, { proxyId: best }); use.set(best, use.get(best)! + 1); assigned++; }
+    this.onChange(); return { assigned, kept, maxShare: Math.max(...use.values()) };
+  }
+  clone(id: string) { const { seed: _s, gpu: _g, webglImage: _w, screen: _sc, phone, id: _i, createdAt: _c, name, ...rest } = this.store.profile(id); return this.create({ ...rest, device: phone ? 'android' : 'desktop', name: name + ' (bản sao)' })[0]!; }
   update(id: string, edit: ProfileEdit) {
     if (edit.engine) { const cur = this.store.profile(id).engine; if (!this.engines.exe(edit.engine)) throw new Error('Lõi này chưa được cài'); if (cur && compareVersions(edit.engine, cur) < 0 && existsSync(this.dir(id))) throw new Error('Không thể hạ lõi: dữ liệu hồ sơ có thể hỏng'); }
     const p = this.store.updateProfile(id, edit); this.onChange(); return p;
@@ -121,6 +130,7 @@ export class Service {
       if (!exe) throw new Error('Chưa cài lõi trình duyệt. Vào Cài đặt để tải lõi.');
       if (engine !== p.engine) this.store.updateProfile(id, { engine });
       const warnings: string[] = []; let geo: Geo | null;
+      if (p.screen && !p.phone) { const sc = pickScreen(p.seed, p.screen, this.store.display); if (sc !== p.screen) { if (p.screen !== 'auto') warnings.push(`Màn hình máy này nhỏ hơn màn hình hồ sơ đã khai (${p.screen.replace(',', 'x')}), nên hồ sơ đổi sang ${sc.replace(',', 'x')}.`); this.store.setScreen(id, sc); p.screen = sc; } }
       if (p.proxyId) {
         relay = await startRelay(this.store.proxyWithSecret(p.proxyId));
         try { geo = await lookupGeo(relay.port, this.geoUrls); this.store.proxyChecked(p.proxyId, geo); }
@@ -165,8 +175,8 @@ export class Service {
   async importBackup(text: string, password: string): Promise<Profile[]> {
     const items = await decryptBackup(text, password), out: Profile[] = [];
     for (const it of items) {
-      const { name, folder, tags, notes, seed, gpuMode, timezone, language, startUrl, gpu = '', webglImage = '', phone = '' } = it.profile;
-      const p = this.store.createProfile({ name, folder, tags, notes, seed, gpu, webglImage, phone, gpuMode, timezone, language, startUrl, engine: this.defaultEngine(), proxyId: it.proxy ? this.store.addProxy(it.proxy) : null });
+      const { name, folder, tags, notes, seed, gpuMode, timezone, language, startUrl, gpu = '', webglImage = '', phone = '', screen = '' } = it.profile;
+      const p = this.store.createProfile({ name, folder, tags, notes, seed, gpu, webglImage, phone, screen, gpuMode, timezone, language, startUrl, engine: this.defaultEngine(), proxyId: it.proxy ? this.store.addProxy(it.proxy) : null });
       if (it.cookies?.length) await this.importCookies(p.id, JSON.stringify(it.cookies)); out.push(p);
     }
     this.onChange(); return out;

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, screen, session, shell, utilityProcess } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
@@ -51,7 +51,7 @@ let latest: EngineRelease | null = null;
 const methods = {
   state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, installing, api: { on: !!api, error: apiError, port: 35111 }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) } }),
   create: (edit: any, count: number, proxyIds?: string[]) => { if (!proxyIds?.length) return svc.create(edit, count).length; const ps = svc.create(edit, count); ps.forEach((p, i) => svc.update(p.id, { proxyId: proxyIds[i % proxyIds.length]! })); return ps.length; },
-  update: (id: string, edit: any) => { svc.update(id, edit); }, clone: (id: string) => { svc.clone(id); }, trash: (id: string) => svc.trash(id), restore: (id: string) => svc.restore(id),
+  update: (id: string, edit: any) => { svc.update(id, edit); }, spreadProxies: (ids: string[]) => svc.spreadProxies(ids), clone: (id: string) => { svc.clone(id); }, trash: (id: string) => svc.trash(id), restore: (id: string) => svc.restore(id),
   purge: async (ids: string[]) => { const r = await dialog.showMessageBox(win!, { type: 'warning', message: `Xóa hẳn ${ids.length} hồ sơ?`, detail: 'Cookie và dữ liệu đăng nhập sẽ mất và không khôi phục được.', buttons: ['Hủy', 'Xóa hẳn'], defaultId: 0, cancelId: 0 }); if (r.response === 1) for (const id of ids) svc.purge(id); },
   start: async (id: string) => { const { warnings, geo } = await svc.start(id); return { warnings, geo }; }, stop: (id: string) => svc.stop(id),
   check: async (id: string) => { const s = svc.session(id); if (!s) throw new Error('Hãy mở hồ sơ trước'); for (const url of ['https://abrahamjuliot.github.io/creepjs/', 'https://www.browserscan.net/', 'https://pixelscan.net/fingerprint-check', 'https://iphey.com/']) await s.cdp.send('Target.createTarget', { url }); },
@@ -76,6 +76,7 @@ app.whenReady().then(async () => {
   svc = new Service(DATA, { seal: (s) => safeStorage.encryptString(s).toString('base64'), open: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')) }, { onChange: push, phoneFonts: app.isPackaged ? join(process.resourcesPath, 'android-fonts') : join(app.getAppPath(), 'assets', 'android-fonts') });
   auto = new Auto(svc, DATA, (arg) => { const c = utilityProcess.fork(join(__dirname, 'runner.cjs'), [arg], { stdio: 'ignore', serviceName: 'Kịch bản Antidetect' }); return { onMessage: (f) => c.on('message', f), onExit: (f) => c.on('exit', f), kill: () => { c.kill(); } }; }, push);
   // Card khai trong hồ sơ mới phải cùng hãng với card thật, vì ảnh WebGL vẫn do card thật vẽ.
+  { const d = screen.getPrimaryDisplay(); svc.store.display = { width: d.size.width, height: d.size.height, scale: d.scaleFactor }; } // màn hình thật: hồ sơ máy tính mới chỉ khai màn hình không lớn hơn nó
   app.getGPUInfo('basic').then((i: any) => { const d = (i.gpuDevice ?? []).find((x: any) => x.active) ?? i.gpuDevice?.[0]; svc.store.gpuVendor = vendorOf(d?.vendorId ?? 0); }).catch(() => {});
   Menu.setApplicationMenu(null);
   session.defaultSession.setPermissionRequestHandler((_w, p, cb) => cb(p === 'clipboard-sanitized-write'));

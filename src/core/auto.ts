@@ -1,5 +1,5 @@
 // Tự động hóa: thư mục kịch bản (.mjs do người dùng hoặc AI viết) và việc chạy một kịch bản trên nhiều hồ sơ.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Service } from './service.ts';
 
@@ -80,7 +80,7 @@ export class Auto {
           const timer = setTimeout(() => { it.error = `Quá ${o.timeoutMin ?? 30} phút nên bị dừng`; c.kill(); }, (o.timeoutMin ?? 30) * 6e4);
           c.onMessage((m) => { if (typeof m?.log === 'string') note(it, m.log); else if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; });
           /* Tin báo kết quả có thể tới sau sự kiện thoát vài mili giây (đã gặp khi chạy 2 hồ sơ cùng lúc): thoát êm mà chưa có kết quả thì chờ thêm một nhịp rồi mới kết luận. */
-          c.onExit((code) => { clearTimeout(timer); this.#children.delete(c); const end = () => { if (settled && !it.error) ok(); else fail(new Error(it.error || (this.#stopped ? 'Đã dừng' : `Kịch bản thoát giữa chừng (mã ${code})`))); };
+          c.onExit((code) => { clearTimeout(timer); this.#children.delete(c); const end = () => { const mark = join(outDir, `.xong-${index}.json`); if (!settled && !it.error && !this.#stopped) try { const m = JSON.parse(readFileSync(mark, 'utf8')); if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; } catch { /* không có file: kịch bản thoát thật */ } try { rmSync(mark, { force: true }); } catch { /* kệ */ } if (settled && !it.error) ok(); else fail(new Error(it.error || (this.#stopped ? 'Đã dừng' : `Kịch bản thoát giữa chừng (mã ${code})`))); };
             if (code === 0 && !settled && !it.error && !this.#stopped) setTimeout(end, 800); else end(); });
         });
         it.state = 'done'; note(it, 'Xong' + (it.result ? ': ' + it.result.slice(0, 300) : ''));

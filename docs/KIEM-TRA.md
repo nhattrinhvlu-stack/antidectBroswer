@@ -431,3 +431,43 @@ Lỗi tìm ra và đã sửa:
 5. Chạy không người trực cần tùy chọn riêng cho từng CLI, đã ghi trong README.
 
 Test sau khi sửa, trên lõi mới: 22/22 đạt (`unit, mobile, e2e-mobile, e2e-fingerprint, auto, mcp, mcp-script, e2e-api`).
+
+### Thử tải phần tự động trên 40 hồ sơ và so danh tính giữa các hồ sơ (27/12/2026)
+
+`node tests/lab/stress-auto.ts 40 10`: 28 hồ sơ máy tính và 12 hồ sơ điện thoại, không proxy, trang thử chạy trên máy, mỗi lúc 10 hồ sơ. Kịch bản: lật 3 trang bằng nút Next, điền form, bấm nút, đo danh tính, lưu CSV và ảnh.
+
+| Lượt | Kết quả | Thời gian |
+|---|---|---|
+| A. Chạy đủ 40 hồ sơ | 40 đạt, đủ 30 món, đủ 40 CSV và 40 ảnh | 75 giây |
+| B. Chạy lại | 40 đạt, không hồ sơ nào đổi danh tính, cookie và bộ nhớ trang còn nguyên | 51 giây |
+| C. 5 hồ sơ lỗi cố ý | 35 đạt, đúng 5 hồ sơ báo lỗi kèm lý do | 54 giây |
+| D. Bấm Dừng giữa chừng | 40 hồ sơ dừng sau 2,2 giây; gọi chạy khi đang bận bị từ chối | |
+| E. Chạy lại ngay sau khi dừng | 12 đạt | 21 giây |
+
+Sau cả năm lượt (142 lần chạy kịch bản): không còn tiến trình trình duyệt hay kịch bản nào sót lại. RAM trống thấp nhất 29,8 GB trên 64 GB.
+
+Danh tính, 28 hồ sơ máy tính: khác nhau ở canvas (28/28), card đồ họa (28/28), cookie và bộ nhớ trang (28/28), số nhân (7 giá trị), RAM (3 giá trị). Giống nhau ở mọi hồ sơ: màn hình 2560x1600 (màn hình thật của máy), kích thước cửa sổ, danh sách phông, độ rộng chữ, dấu âm thanh, ảnh WebGL, múi giờ và IP (vì không gắn proxy).
+
+12 hồ sơ điện thoại: 4 mẫu máy, 6 card; 2 hồ sơ trùng ảnh canvas.
+
+Chỗ đáng lưu ý:
+
+1. Màn hình và kích thước cửa sổ giống hệt nhau ở mọi hồ sơ máy tính, lại là độ phân giải ít gặp. Đây là dấu hiệu nối các hồ sơ rõ nhất sau IP.
+2. Canvas chỉ có 357 kiểu (21 mức tương phản x 17 mức gamma chữ). Tính thử: 50 hồ sơ thì trung bình 3 hồ sơ trùng, 100 hồ sơ thì 12, 200 hồ sơ thì 47.
+3. Hồ sơ điện thoại chỉ có 4 mẫu máy trong lượt này, nên tổ hợp máy chỉ có 8 kiểu trên 12 hồ sơ.
+
+### Sau khi sửa: màn hình riêng, canvas nhiều kiểu hơn, chia proxy (27/12/2026)
+
+Làm theo ba chỗ đáng lưu ý ở mục trên.
+
+1. Màn hình riêng cho hồ sơ máy tính mới (`engine/port_screen.py`, `pickScreen` trong `src/core/identity.ts`): lần mở đầu, hồ sơ được gán một độ phân giải hay gặp, không lớn hơn màn hình thật, rồi giữ nguyên. Lõi báo màn hình đó cho mọi trang và không cho cửa sổ lớn hơn vùng làm việc của nó, kể cả khi phóng to. Toàn màn hình (F11, video) vẫn theo màn hình thật.
+2. Canvas: 8.241 kiểu thay cho 357. Lõi chỉ phân biệt được bước tương phản 0,005 và bước gamma 0,02 (`tests/lab/canvas-adjacent.mjs`), nên lưới dùng đúng hai bước này. 60 hồ sơ thử ra 60 ảnh khác nhau (`tests/lab/canvas-kinds.ts`).
+3. Nút "Chia proxy" cho các hồ sơ đã chọn: chỉ gán cho hồ sơ chưa có proxy, chia đều, báo khi phải dùng chung.
+
+Hồ sơ tạo trước ngày này (cột `screen` rỗng) giữ màn hình thật và kiểu canvas cũ.
+
+Chạy lại bài 40 hồ sơ với màn hình thật 2560x1600: hồ sơ máy tính có 7 cỡ màn hình (nhiều nhất 11/28 hồ sơ chung 1920x1080), cửa sổ theo màn hình, canvas 28/28 và 12/12 riêng.
+
+Lỗi "Kịch bản thoát giữa chừng (mã 0)" gặp lại ở lượt đầu (2/40 hồ sơ, kịch bản đã lưu đủ file): tin báo kết quả bị rơi khi tiến trình kịch bản thoát, bản sửa chờ 0,8 giây không trị được. Sửa lại: tiến trình kịch bản chờ tin gửi xong mới thoát và ghi kết quả ra file `.xong-<số>.json` để app đọc khi tin rơi. Sau đó chạy bài 40 hồ sơ 3 lần liên tiếp (426 lượt kịch bản): không lỗi nào.
+
+Test trên lõi mới: 34/34 đạt (`unit, mobile, e2e-mobile, e2e-fingerprint, e2e-parity, e2e-screen, e2e-proxy, e2e-data, e2e-api, auto, mcp, mcp-script`).

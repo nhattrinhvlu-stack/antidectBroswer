@@ -7,6 +7,8 @@ import { chromium } from 'playwright-core';
 interface Job { script: string; ws: string; profile: { id: string; name: string; folder: string; tags: string; notes: string; phone: string }; input: Record<string, string>; outDir: string; index: number; total: number }
 const job: Job = JSON.parse(Buffer.from(process.argv[2]!, 'base64').toString('utf8'));
 const port = (process as any).parentPort, send = (m: unknown) => { if (port) port.postMessage(m); else process.send?.(m); };
+/* Tin cuối (kết quả hoặc lỗi) phải tới nơi trước khi tiến trình thoát: ghi thêm ra file để app đọc nếu tin bị rơi (đã gặp khi chạy 10 hồ sơ cùng lúc), rồi chờ đường truyền nhận xong. */
+const last = (m: unknown) => new Promise<void>((ok) => { try { mkdirSync(job.outDir, { recursive: true }); writeFileSync(join(job.outDir, `.xong-${job.index}.json`), JSON.stringify(m)); } catch { /* ổ đầy: vẫn còn đường tin nhắn */ } if (port) { port.postMessage(m); ok(); } else if (process.send) process.send(m, () => ok()); else ok(); setTimeout(ok, 2000); });
 const text = (v: unknown) => (typeof v === 'string' ? v : v instanceof Error ? v.message : JSON.stringify(v));
 const safe = (s: string) => s.replace(/[^\p{L}\p{N} ._-]/gu, '_').slice(0, 80);
 const cell = (v: unknown) => { const s = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); return /[",\r\n]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s; };
@@ -26,8 +28,8 @@ async function main() {
     const result = await mod.default({ page, context, profile: job.profile, input: job.input, index: job.index, total: job.total, outDir: job.outDir, save,
       log: (...a: unknown[]) => send({ log: a.map(text).join(' ').slice(0, 2000) }), sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)) });
     let out = ''; try { out = result === undefined ? '' : JSON.stringify(result); } catch { out = String(result); }
-    send({ done: out.slice(0, 200000) });
+    await last({ done: out.slice(0, 200000) });
   } finally { await browser.close().catch(() => {}); /* chỉ ngắt điều khiển, không đóng trình duyệt */ }
 }
 process.on('unhandledRejection', (e) => send({ log: 'Lỗi chưa bắt: ' + text(e) }));
-main().then(() => 0, (e) => { send({ error: String((e as Error)?.stack ?? e).split('\n').slice(0, 6).join('\n') }); return 1; }).then((code) => setTimeout(() => process.exit(code), 150));
+main().then(() => 0, async (e) => { await last({ error: String((e as Error)?.stack ?? e).split('\n').slice(0, 6).join('\n') }); return 1; }).then((code) => setTimeout(() => process.exit(code), 150));

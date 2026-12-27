@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'; import { rmSync } from 'node:fs'; import { CARDS, parseGpu, ramOf, vendorOf } from '../src/core/gpus.ts'; import { Store } from '../src/core/store.ts';
 import assert from 'node:assert/strict'; import { test } from 'node:test'; import { resolve } from 'node:path';
-import { parseProxy, proxyUrl } from '../src/core/proxy.ts'; import { parseCookies } from '../src/core/service.ts'; import { decryptBackup, encryptBackup } from '../src/core/backup.ts'; import { engineArgs, resolveLocale } from '../src/core/identity.ts'; import { compareVersions, Engines } from '../src/core/engine.ts'; import { startApi } from '../src/core/api.ts'; import { tempService } from './helpers.ts';
+import { parseProxy, proxyUrl } from '../src/core/proxy.ts'; import { parseCookies } from '../src/core/service.ts'; import { decryptBackup, encryptBackup } from '../src/core/backup.ts'; import { engineArgs, pickScreen, resolveLocale, textRendering } from '../src/core/identity.ts'; import { compareVersions, Engines } from '../src/core/engine.ts'; import { startApi } from '../src/core/api.ts'; import { tempService } from './helpers.ts';
 test('đọc các kiểu proxy', () => {
   assert.deepEqual(parseProxy('1.2.3.4:80'), { kind: 'http', host: '1.2.3.4', port: 80, username: '', password: '' });
   assert.deepEqual(parseProxy('h.vn:80:u:p:x'), { kind: 'http', host: 'h.vn', port: 80, username: 'u', password: 'p:x' });
@@ -58,4 +58,34 @@ test('API chặn khi thiếu token hoặc gọi từ web', async () => {
   try { assert.equal(await raw({}), 401); assert.equal(await raw({ authorization: 'Bearer sai' }), 401); assert.equal(await raw({ ...auth, origin: 'https://evil.test' }), 403); assert.equal(await raw({ ...auth, host: 'evil.test' }), 403); assert.equal(await raw(auth), 200);
     const { request } = await import('node:http'); const made: any = await new Promise((r) => { const q = request(u, { method: 'POST', headers: auth }, (x) => { let b = ''; x.on('data', (d) => (b += d)).on('end', () => r(JSON.parse(b))); }); q.end('{"name":"api","count":2}'); }); assert.equal(made.length, 2); assert.equal(made[0].state, 'stopped');
   } finally { api.closeAllConnections(); api.close(); await dispose(); }
+});
+
+test('màn hình riêng và kiểu canvas: hồ sơ mới đa dạng, hồ sơ cũ giữ nguyên, không bao giờ lớn hơn màn hình thật', () => {
+  const big = { width: 2560, height: 1600, scale: 1 }, fhd = { width: 1920, height: 1080, scale: 1 }, lap = { width: 1536, height: 864, scale: 1.25 };
+  assert.equal(pickScreen(5, 'auto', null), 'auto', 'chưa biết màn hình thật thì chưa chọn'); assert.equal(pickScreen(5, '1366,768', null), '1366,768');
+  const seeds = Array.from({ length: 400 }, (_, i) => 1000 + i * 7919), picks = seeds.map((s) => pickScreen(s, 'auto', big));
+  for (const x of picks) { const [w, h] = x.split(',').map(Number); assert.ok(w! <= 2560 && h! <= 1600, x); }
+  const count = new Map<string, number>(); for (const x of picks) count.set(x, (count.get(x) ?? 0) + 1);
+  assert.ok(count.size >= 8, 'phải có nhiều cỡ màn hình: ' + count.size); assert.ok(Math.max(...count.values()) === count.get('1920,1080'), '1920x1080 phải phổ biến nhất'); assert.ok(!count.has('3840,2160'));
+  assert.deepEqual(seeds.map((s) => pickScreen(s, 'auto', big)), picks, 'cùng seed thì cùng màn hình');
+  for (const s of seeds.slice(0, 50)) { const x = pickScreen(s, 'auto', fhd), [w, h] = x.split(',').map(Number); assert.ok(w! <= 1920 && h! <= 1080, x); const y = pickScreen(s, 'auto', lap), [w2, h2] = y.split(',').map(Number); assert.ok(w2! <= 1536 && h2! <= 864, y); }
+  assert.equal(pickScreen(9, '1366,768', big), '1366,768', 'đã chọn mà còn vừa thì giữ'); assert.notEqual(pickScreen(9, '2560,1440', fhd), '2560,1440', 'sang máy màn hình nhỏ hơn thì chọn lại');
+  assert.equal(pickScreen(9, 'auto', { width: 800, height: 600, scale: 1 }), '800,600', 'màn hình thật quá nhỏ thì dùng chính nó');
+  { const o = textRendering(5); assert.equal(o.contrast.toFixed(2) + ' ' + o.gamma.toFixed(2), '1.00 1.60', 'hồ sơ cũ: kiểu canvas không đổi'); }
+  const kinds = (fine: boolean) => new Set(Array.from({ length: 2000 }, (_, i) => JSON.stringify(textRendering(1 + i * 104729, fine)))).size; assert.ok(kinds(false) <= 357); assert.ok(kinds(true) > 1600, 'kiểu canvas mới phải hiếm khi trùng: ' + kinds(true));
+  const base: any = { seed: 5, engine: '159.0.1.1', gpuMode: 'varied', timezone: 'auto', language: 'auto', extensions: '', gpu: '', phone: '' };
+  const old = engineArgs({ ...base, screen: '' }, null, 'D', null); assert.ok(!old.some((x) => /fingerprint-screen|window-size/.test(x)), 'hồ sơ cũ giữ màn hình thật'); assert.ok(old.includes('--text-contrast=1.00') && old.includes('--text-gamma=1.60'));
+  const neu = engineArgs({ ...base, screen: '1366,768' }, null, 'D', null); assert.ok(neu.some((x) => /^--fingerprint-screen=1366,768,(40|48)$/.test(x))); assert.ok(neu.some((x) => /^--window-size=1200,(708|700)$/.test(x))); assert.ok(neu.some((x) => /^--text-contrast=\d\.\d{3}$/.test(x)));
+  assert.ok(!engineArgs({ ...base, screen: 'auto' }, null, 'D', null).some((x) => /fingerprint-screen/.test(x)), 'chưa chọn thì chưa khai'); assert.ok(!engineArgs({ ...base, engine: '150.0.1.1', screen: '1366,768' }, null, 'D', null).some((x) => /fingerprint-screen/.test(x)), 'lõi cũ không hiểu tham số này');
+});
+
+test('chia proxy: chỉ gán cho hồ sơ chưa có, chia đều, báo khi phải dùng chung', () => {
+  const { svc, dispose } = tempService([]);
+  try {
+    assert.throws(() => svc.spreadProxies([]), /Chưa có proxy/);
+    const px = svc.importProxies('http://u:p@a.test:1\nhttp://u:p@b.test:1\nhttp://u:p@c.test:1', 'http').ids, ps = svc.create({ name: 'P' }, 7); svc.update(ps[0]!.id, { proxyId: px[2]! });
+    const r = svc.spreadProxies(ps.map((p) => p.id)); assert.deepEqual(r, { assigned: 6, kept: 1, maxShare: 3 }); assert.equal(svc.store.profile(ps[0]!.id).proxyId, px[2], 'hồ sơ đã có proxy thì giữ');
+    const use = new Map<string, number>(); for (const p of svc.store.profiles()) use.set(p.proxyId!, (use.get(p.proxyId!) ?? 0) + 1); assert.deepEqual([...use.values()].sort(), [2, 2, 3]);
+    assert.equal(svc.create({ name: 'Mới' })[0]!.screen, 'auto'); assert.equal(svc.clone(ps[0]!.id).screen, 'auto');
+  } finally { void dispose(); }
 });

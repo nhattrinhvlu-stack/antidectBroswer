@@ -1,0 +1,6 @@
+import { chromium } from 'playwright-core'; import { readFileSync, readdirSync } from 'node:fs'; import { join } from 'node:path';
+const root = process.argv[2], find = (d) => { for (const f of readdirSync(d, { withFileTypes: true })) { const p = join(d, f.name); if (f.isDirectory()) { const r = find(p); if (r) return r; } else if (f.name === 'chrome.exe') return p; } }, exe = find(root), js = readFileSync(process.argv[3], 'utf8');
+for (const [c, g] of [['0.5000','1.80'],['0.5010','1.80'],['0.5020','1.80'],['0.5005','1.80'],['0.5000','1.82'],['0.5000','1.85'],['0.5000','1.90'],['0.9990','1.80'],['1.0000','1.80'],['0.0010','1.80'],['0.0000','1.80']]) {
+  const b = await chromium.launch({ executablePath: exe, headless: false, args: [`--text-contrast=${c}`, `--text-gamma=${g}`, '--window-size=600,400'] }), p = await b.newPage(); await p.goto('data:text/html,<body>x'); await p.addScriptTag({ content: js });
+  let r; try { r = await p.evaluate('(async()=>{const c=new OffscreenCanvas(240,60),x=c.getContext("2d");x.fillStyle="#f60";x.fillRect(100,1,62,20);x.fillStyle="#069";x.font="16px Arial";x.fillText("Cwm fjord ạ 😃",2,20);let h=0;for(const v of x.getImageData(0,0,240,60).data)h=(h*31+v)|0;return h})()'); } catch (e) { r = String(e).slice(0, 80); }
+  console.log(c, g, r); await b.close(); }

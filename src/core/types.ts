@@ -6,6 +6,7 @@ export interface Profile {
   seed: number; gpuMode: GpuMode;
   /** Card đã gán (xem gpus.ts). Rỗng: hồ sơ tạo trước khi có danh sách card, lõi chọn theo seed. */ gpu: string;
   /** Máy mẫu của hồ sơ điện thoại (xem phones.ts). Rỗng: hồ sơ máy tính. Đặt lúc tạo, không đổi được. */ phone: string;
+  /** Màn hình hồ sơ khai với trang web: 'rộng,cao' (điểm CSS). 'auto': chọn ở lần mở đầu theo màn hình thật. Rỗng: hồ sơ tạo trước 27/12/2026, giữ màn hình thật và kiểu canvas cũ. */ screen: string;
   /** Độ lệch ảnh WebGL của hồ sơ cũ; không còn dùng khi mở hồ sơ. */ webglImage: string;
   /** 'auto' = theo IP */ timezone: string;
   /** 'auto' = theo quốc gia của IP */ language: string;

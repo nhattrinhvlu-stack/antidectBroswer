@@ -21,7 +21,7 @@ export class Store {
         proxyId TEXT REFERENCES proxies(id) ON DELETE RESTRICT, engine TEXT NOT NULL DEFAULT '', extensions TEXT NOT NULL DEFAULT '', startUrl TEXT NOT NULL DEFAULT '',
         lastIp TEXT NOT NULL DEFAULT '', lastCountry TEXT NOT NULL DEFAULT '', lastTimezone TEXT NOT NULL DEFAULT '', lastOpened INTEGER, createdAt INTEGER NOT NULL, deletedAt INTEGER);
       CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
-    for (const c of ['gpu', 'webglImage', 'phone']) if (!this.db.prepare("SELECT 1 FROM pragma_table_info('profiles') WHERE name=?").get(c)) this.db.exec(`ALTER TABLE profiles ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
+    for (const c of ['gpu', 'webglImage', 'phone', 'screen']) if (!this.db.prepare("SELECT 1 FROM pragma_table_info('profiles') WHERE name=?").get(c)) this.db.exec(`ALTER TABLE profiles ADD COLUMN ${c} TEXT NOT NULL DEFAULT ''`);
   }
   close() { this.db.close(); }
 
@@ -36,7 +36,10 @@ export class Store {
   }
   /** Hãng card thật của máy, app đặt lúc khởi động. Rỗng: chưa biết. */
   gpuVendor: Vendor | '' = '';
-  createProfile(edit: ProfileEdit & { seed?: number; gpu?: string; webglImage?: string; phone?: string; device?: string }): Profile {
+  /** Màn hình thật của máy (điểm CSS) và tỉ lệ phóng, app đặt lúc khởi động. null: chưa biết, hồ sơ giữ màn hình thật. */
+  display: { width: number; height: number; scale: number } | null = null;
+  setScreen(id: string, screen: string) { this.db.prepare('UPDATE profiles SET screen=? WHERE id=?').run(screen, id); }
+  createProfile(edit: ProfileEdit & { seed?: number; gpu?: string; webglImage?: string; phone?: string; device?: string; screen?: string }): Profile {
     const id = randomUUID();
     let seed = edit.seed ?? 0;
     const used = this.db.prepare('SELECT 1 FROM profiles WHERE seed=?');
@@ -45,13 +48,14 @@ export class Store {
     if (edit.gpu && !parseGpu(edit.gpu)) throw new Error('Thông tin card trong hồ sơ không hợp lệ');
     if (edit.webglImage && !IMAGE_FORMAT.test(edit.webglImage)) throw new Error('Thông tin ảnh WebGL trong hồ sơ không hợp lệ');
     if (edit.device !== undefined && edit.device !== 'desktop' && edit.device !== 'android') throw new Error('Loại hồ sơ phải là desktop hoặc android');
+    if (edit.screen && !/^(auto|\d{3,4},\d{3,4})$/.test(edit.screen)) throw new Error('Thông tin màn hình trong hồ sơ không hợp lệ');
     if (edit.phone && !parsePhone(edit.phone)) throw new Error('Thông tin điện thoại trong hồ sơ không hợp lệ');
     // phone truyền vào chỉ có khi khôi phục sao lưu; tạo mới thì chọn máy mà ít hồ sơ dùng nhất
     const phone = edit.phone ?? (edit.device === 'android' ? pickPhone((this.db.prepare('SELECT phone FROM profiles').all() as Row[]).map((r) => r.phone)) : '');
     const image = edit.webglImage ?? ''; // không còn lệch ảnh WebGL, xem gpus.ts
     const gpu = edit.gpu ?? pickGpu(seed, (this.db.prepare('SELECT gpu FROM profiles').all() as Row[]).map((r) => r.gpu), this.gpuVendor);
     this.tx(() => {
-      this.db.prepare('INSERT INTO profiles(id,name,seed,gpu,webglImage,phone,createdAt) VALUES(?,?,?,?,?,?,?)').run(id, edit.name?.trim() || 'Hồ sơ mới', seed, gpu, image, phone, Date.now());
+      this.db.prepare('INSERT INTO profiles(id,name,seed,gpu,webglImage,phone,screen,createdAt) VALUES(?,?,?,?,?,?,?,?)').run(id, edit.name?.trim() || 'Hồ sơ mới', seed, gpu, image, phone, edit.screen ?? 'auto' /* chỉ khôi phục sao lưu mới truyền vào; rỗng là hồ sơ cũ */, Date.now());
       this.updateProfile(id, edit);
     });
     return this.profile(id);
