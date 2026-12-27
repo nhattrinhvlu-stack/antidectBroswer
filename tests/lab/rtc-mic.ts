@@ -1,0 +1,8 @@
+// Có proxy và trang đã được cấp quyền mic/camera: vẫn không được lộ địa chỉ thật. Dùng: node rtc-mic.ts <chrome.exe>
+import { chromium } from 'playwright-core'; import { mkdtempSync, rmSync } from 'node:fs'; import { networkInterfaces, tmpdir } from 'node:os'; import { join } from 'node:path';
+const own = Object.values(networkInterfaces()).flat().filter((x) => x && !x.internal).map((x) => x!.address.split('%')[0]!);
+for (const mode of ['direct', '203.0.113.7']) { const dir = mkdtempSync(join(tmpdir(), 'mic-')), c = await chromium.launchPersistentContext(dir, { executablePath: process.argv[2]!, headless: false, permissions: ['microphone', 'camera'], args: ['--fingerprint=2', '--fingerprint-webrtc=' + mode, '--use-fake-device-for-media-stream'] });
+  const p = await c.newPage(); await p.route('**/*', (r) => r.fulfill({ body: '<p>x', contentType: 'text/html' })); await p.goto('http://localhost/');
+  const o = await p.evaluate(`(async()=>{const m=await navigator.mediaDevices.getUserMedia({audio:true,video:true}),s=[],p=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});m.getTracks().forEach(t=>p.addTrack(t,m));p.onicecandidate=e=>e.candidate&&s.push(e.candidate.candidate);await p.setLocalDescription(await p.createOffer());await new Promise(r=>setTimeout(r,4000));return JSON.stringify([s,p.localDescription.sdp,[...(await p.getStats()).values()]])})()`) as string;
+  console.log(mode, '| lộ địa chỉ của máy:', own.some((x) => o.includes(x)), '| .local:', o.includes('.local'), '| IP proxy:', o.includes('203.0.113.7')); await c.close(); rmSync(dir, { recursive: true, force: true }); }
+process.exit(0);

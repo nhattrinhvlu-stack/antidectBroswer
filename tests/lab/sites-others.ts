@@ -1,0 +1,34 @@
+// Đo GPMLogin, GoLogin hoặc Nexium trên cùng 12 trang như tests/lab/sites.ts: một hồ sơ, lần lượt từng trang, trang chạy xong mới đọc.
+// node tests/lab/sites-others.ts gpm | gologin <file token> <id hồ sơ có sẵn> | nexium <file khóa>   → .data/sites/<ai>-<trang>.txt và .html
+import { readFileSync, writeFileSync } from 'node:fs'; import { request } from 'node:http'; import { chromium } from 'playwright-core';
+const SITES: Record<string, string> = {
+  creepjs: 'https://abrahamjuliot.github.io/creepjs/', browserscan: 'https://www.browserscan.net/', 'browserscan-bot': 'https://www.browserscan.net/bot-detection',
+  pixelscan: 'https://pixelscan.net/fingerprint-check', 'pixelscan-bot': 'https://pixelscan.net/bot-check', iphey: 'https://iphey.com/', sannysoft: 'https://bot.sannysoft.com/',
+  dbi: 'https://deviceandbrowserinfo.com/are_you_a_bot', rebrowser: 'https://bot-detector.rebrowser.net/', incolumitas: 'https://bot.incolumitas.com/', fpjs: 'https://demo.fingerprint.com/playground', fvpro: 'https://fv.pro/' };
+const who = process.argv[2]!, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)), wait = (n: string) => (n === 'fpjs' ? 80 : 45) * 1000;
+const save = (n: string, url: string, text: string, html: string) => { writeFileSync(`.data/sites/${who}-${n}.txt`, url + '\n' + text, 'utf8'); writeFileSync(`.data/sites/${who}-${n}.html`, html, 'utf8'); console.log(who, n, 'ok', text.length); };
+async function viaCdp(host: string) { for (const [n, u] of Object.entries(SITES)) { try {
+  const tab = await fetch(`http://${host}/json/new?${u}`, { method: 'PUT' }), tid = (await tab.json().catch(() => ({})) as any).id; if (tid) await fetch(`http://${host}/json/activate/${tid}`).catch(() => {});
+  await sleep(wait(n)); const b = await chromium.connectOverCDP('http://' + host), h = new URL(u).host.replace(/^www\./, ''), page = b.contexts()[0]!.pages().find((x) => x.url().includes(h));
+  if (page) save(n, page.url(), await page.evaluate(() => document.body.innerText), await page.content()); else console.log(who, n, 'LỖI không thấy tab');
+  await b.close().catch(() => {}); if (tid) await fetch(`http://${host}/json/close/${tid}`).catch(() => {}); } catch (e) { console.log(who, n, 'LỖI', String(e).slice(0, 160)); } } }
+if (who === 'gpm') { const api = 'http://127.0.0.1:9495/api/v1', j = async (p: string, init?: RequestInit) => (await fetch(api + p, init)).json() as any; let id = '';
+  try { const made = await j('/profiles/create', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ profile_name: 'Nhap sites (Claude)', browser_core: 'chromium', browser_name: 'Chrome', browser_version: '159.0.8154.59' }) }); id = made.data?.id ?? ''; if (!id) throw new Error('GPM tạo: ' + JSON.stringify(made).slice(0, 300));
+    const r = await j('/profiles/start/' + id), host = r.data?.remote_debugging_port ? '127.0.0.1:' + r.data.remote_debugging_port : (r.data?.remote_debugging_address ?? '').replace('localhost', '127.0.0.1'); if (!host) throw new Error('GPM mở: ' + JSON.stringify(r).slice(0, 300)); console.log('gpm lõi:', r.data.browser_version ?? '?');
+    await sleep(4000); await viaCdp(host); } catch (e) { console.log('LỖI:', (e as Error).message.slice(0, 300)); }
+  finally { if (id) { await j('/profiles/stop/' + id).catch(() => {}); await sleep(4000); console.log('xóa hồ sơ nháp GPM:', JSON.stringify(await j(`/profiles/delete/${id}?mode=2`, { method: 'DELETE' }).catch((e) => String(e))).slice(0, 120)); } } }
+if (who === 'gologin') { const token = readFileSync(process.argv[3]!, 'utf8').trim(), id = process.argv[4]!, local = 'http://127.0.0.1:36912';
+  const call = async (p: string, b: unknown) => { const r = await fetch(local + p, { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(b), signal: AbortSignal.timeout(120000) }); return r.json().catch(() => ({})) as any; };
+  try { let run = await call('/browser/start-profile', { profileId: id, sync: true }); for (let k = 0; k < 3 && !run.wsUrl; k++) { await sleep(8000); run = await call('/browser/start-profile', { profileId: id, sync: true }); } if (!run.wsUrl) throw new Error('GoLogin không trả wsUrl');
+    await viaCdp(new URL(run.wsUrl).host.replace('localhost', '127.0.0.1')); } catch (e) { console.log('LỖI:', (e as Error).message.replace(token, '<ẩn>').slice(0, 300)); }
+  finally { await call('/browser/stop-profile', { profileId: id }).catch(() => {}); } }
+if (who === 'nexium') { const key = readFileSync(process.argv[3]!, 'utf8').trim(), base = 'http://127.0.0.1:19996';
+  const call = (m: string, p: string, b?: unknown) => new Promise<any>((res, rej) => { const body = b ? JSON.stringify(b) : ''; const q = request(base + p, { method: m, headers: { 'X-Nexium-Token': key, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'user-agent': 'curl/8.0', accept: '*/*' }, timeout: 90000 }, (r) => { let t = ''; r.setEncoding('utf8').on('data', (c) => (t += c)).on('end', () => { let d: any; try { d = JSON.parse(t); } catch { d = t; } r.statusCode! < 300 ? res(d) : rej(new Error(`${m} ${p} -> ${r.statusCode} ${t.slice(0, 200)}`)); }); }); q.on('error', rej).on('timeout', () => q.destroy(new Error('hết giờ'))); q.end(body); });
+  const str = (r: any, min: number): string => [r, r?.result, r?.value, r?.data, r?.result?.value, r?.data?.result, r?.data?.value].find((x) => typeof x === 'string' && x.length >= min) ?? JSON.stringify(r); let id = '';
+  try { const first = Object.values(SITES)[0]!, made = await call('POST', '/api/v1/profiles', { name: 'Nhap sites (Claude)', start_url: first }); id = made.id ?? made.profile_id ?? made.data?.id ?? made.profile?.id ?? ''; if (!id) throw new Error('Nexium không trả id');
+    await call('POST', `/api/v1/profiles/${id}/start`, { enable_cdp: true }); const ev = (expression: string) => call('POST', `/api/v1/cdp/${id}/eval_isolated`, { expression });
+    let k = 0; for (const [n, u] of Object.entries(SITES)) { try { if (k++ > 0 || !str(await ev('location.href'), 8).includes(new URL(u).host)) await call('POST', `/api/v1/cdp/${id}/navigate`, { url: u }); await sleep(wait(n));
+      save(n, str(await ev('location.href'), 8), str(await ev('document.body.innerText'), 100), str(await ev('document.documentElement.outerHTML'), 100)); } catch (e) { console.log(who, n, 'LỖI', (e as Error).message.replace(key, '<ẩn>').slice(0, 160)); } } }
+  catch (e) { console.log('LỖI:', (e as Error).message.replace(key, '<ẩn>').slice(0, 300)); }
+  finally { if (id) { await call('POST', `/api/v1/profiles/${id}/stop`).catch(() => {}); await sleep(2500); console.log('xóa hồ sơ nháp Nexium:', await call('DELETE', `/api/v1/profiles/${id}`).then(() => 'xong', (e) => 'chưa xóa được: ' + e.message.slice(0, 100))); } } }
+process.exit(0);

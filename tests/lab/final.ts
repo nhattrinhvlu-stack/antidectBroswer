@@ -1,0 +1,5 @@
+import { writeFileSync } from 'node:fs'; import { attach, tempService } from '../helpers.ts'; import { GEO_URLS } from '../../src/core/proxy.ts';
+const t = tempService(GEO_URLS), sites = { creep: 'https://abrahamjuliot.github.io/creepjs/', browserscan: 'https://www.browserscan.net/', pixelscan: 'https://pixelscan.net/fingerprint-check' };
+try { await Promise.all(t.svc.create({ name: 'X' }, 2).map(async (p, i) => { const r = await t.svc.start(p.id, { automation: true }), { b, ctx } = await attach(r.wsEndpoint!); console.log(p.seed, r.geo?.country, r.geo?.timezone);
+  for (const [n, u] of Object.entries(sites)) { const g = await ctx.newPage(); await g.bringToFront(); try { await g.goto(u, { waitUntil: 'domcontentloaded', timeout: 20000 }); await g.waitForTimeout(n === 'pixelscan' ? 25000 : 14000); writeFileSync(`.data/lab/final-${i}-${n}.txt`, await g.evaluate(() => document.body.innerText)); await g.screenshot({ path: `.data/lab/final-${i}-${n}.png` }); } catch (e) { writeFileSync(`.data/lab/final-${i}-${n}.txt`, 'ERR ' + e); } } await b.close(); })); } finally { await t.dispose(); }
+process.exit(0);

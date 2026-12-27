@@ -1,0 +1,65 @@
+{
+  "name": "antidetect",
+  "productName": "Antidetect",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Trình quản lý nhiều hồ sơ trình duyệt tách biệt",
+  "main": "dist/main.cjs",
+  "dependencies": {
+    "playwright-core": "^1.66.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "proxy-chain": "^3.0.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "check": "tsc -p .",
+    "test": "node --test tests/unit.test.ts",
+    "test:e2e": "node --test tests/e2e-*.test.ts",
+    "dist": "tsc -p . && node build.mjs && electron-builder --win dir",
+    "portable": "npm run dist && node tools/portable.mjs"
+  },
+  "build": {
+    "appId": "local.antidetect",
+    "productName": "Antidetect",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "dir",
+      "signAndEditExecutable": false
+    },
+    "electronLanguages": [
+      "vi",
+      "en-US"
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "enableEmbeddedAsarIntegrityValidation": false
+    },
+    "extraResources": [
+      {
+        "from": "assets/android-fonts",
+        "to": "android-fonts"
+      }
+    ]
+  }
+}

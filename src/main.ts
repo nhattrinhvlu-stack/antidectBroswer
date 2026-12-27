@@ -1,0 +1,94 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, session, shell, utilityProcess } from 'electron';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { Server } from 'node:http';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import GUIDE from '../docs/HUONG-DAN-AI.md';
+import { startApi } from './core/api.ts';
+import { Auto, type RunOptions } from './core/auto.ts';
+import { compareVersions, PINNED, type EngineRelease } from './core/engine.ts';
+import { Service } from './core/service.ts';
+import { vendorOf } from './core/gpus.ts';
+
+// Dữ liệu nằm cạnh dự án khi chạy từ release/win-unpacked, vì ổ C có thể rất ít chỗ.
+function dataDir(): string {
+  if (process.env.ANTIDETECT_DATA) return resolve(process.env.ANTIDETECT_DATA);
+  // Bản mang đi: có thư mục data cạnh Antidetect.exe thì mọi thứ nằm trong đó, không ghi gì ra ngoài.
+  const portable = join(dirname(app.getPath('exe')), 'data');
+  if (app.isPackaged && existsSync(portable)) return portable;
+  const pointer = join(app.getPath('appData'), 'Antidetect', 'location.json');
+  try { const d = JSON.parse(readFileSync(pointer, 'utf8')).dataDir; if (typeof d === 'string' && existsSync(d)) return d; } catch { /* lần chạy đầu */ }
+  const exeDir = dirname(app.getPath('exe')), m = exeDir.match(/^(.*)[\\/]release[\\/]win-unpacked$/i);
+  const d = !app.isPackaged ? join(app.getAppPath(), 'userdata') : m ? join(m[1]!, 'userdata') : join(app.getPath('appData'), 'Antidetect', 'data');
+  mkdirSync(d, { recursive: true }); mkdirSync(dirname(pointer), { recursive: true }); if (app.isPackaged) writeFileSync(pointer, JSON.stringify({ dataDir: d }));
+  return d;
+}
+const DATA = dataDir(); mkdirSync(join(DATA, 'app'), { recursive: true }); app.setPath('userData', join(DATA, 'app'));
+if (!app.requestSingleInstanceLock()) app.exit(0);
+
+let win: BrowserWindow | null = null, svc: Service, auto: Auto, api: Server | null = null, apiError = '', installing: { version: string; ratio: number } | null = null, quitting = false;
+const push = (() => { let t: NodeJS.Timeout | null = null; return () => { t ??= setTimeout(() => { t = null; win?.webContents.send('changed'); }, 60); }; })();
+
+async function setApi(on: boolean) {
+  if (api) { api.closeAllConnections(); await new Promise((r) => api!.close(r)); api = null; }
+  apiError = ''; svc.store.setSetting('api', on ? '1' : '');
+  if (on) try { if (!svc.store.setting('apiToken')) svc.store.setSetting('apiToken', safeStorage.encryptString(randomBytes(24).toString('base64url')).toString('base64')); api = await startApi(svc, 35111, token(), { auto, guide: GUIDE }); } catch (e) { apiError = (e as Error).message; }
+  // Máy chủ MCP (tools/mcp.mjs) đọc token từ file này qua ANTIDETECT_TOKEN_FILE. Tắt API thì xóa file.
+  try { if (api) writeFileSync(join(DATA, 'api-token.txt'), token()); else rmSync(join(DATA, 'api-token.txt'), { force: true }); } catch { /* không ghi được thì MCP báo thiếu token */ }
+  push();
+}
+const token = () => { const t = svc.store.setting('apiToken'); return t ? safeStorage.decryptString(Buffer.from(t, 'base64')) : ''; };
+async function install(rel: EngineRelease) {
+  if (installing) throw new Error('Đang tải lõi khác'); installing = { version: rel.version, ratio: 0 }; push();
+  try { await svc.engines.install(rel, (ratio) => { installing!.ratio = ratio; push(); }); } finally { installing = null; push(); }
+}
+const open = async (name: string, ext: string[]) => { const r = await dialog.showOpenDialog(win!, { filters: [{ name, extensions: ext }], properties: ['openFile'] }); return r.canceled ? null : readFileSync(r.filePaths[0]!, 'utf8'); };
+const save = async (defaultPath: string, text: string) => { const r = await dialog.showSaveDialog(win!, { defaultPath }); if (r.canceled || !r.filePath) return false; writeFileSync(r.filePath, text); return true; };
+const safe = (s: string) => s.replace(/[^\p{L}\p{N} _-]/gu, '_').slice(0, 60);
+
+let latest: EngineRelease | null = null;
+const methods = {
+  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, installing, api: { on: !!api, error: apiError, port: 35111 }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) } }),
+  create: (edit: any, count: number, proxyIds?: string[]) => { if (!proxyIds?.length) return svc.create(edit, count).length; const ps = svc.create(edit, count); ps.forEach((p, i) => svc.update(p.id, { proxyId: proxyIds[i % proxyIds.length]! })); return ps.length; },
+  update: (id: string, edit: any) => { svc.update(id, edit); }, clone: (id: string) => { svc.clone(id); }, trash: (id: string) => svc.trash(id), restore: (id: string) => svc.restore(id),
+  purge: async (ids: string[]) => { const r = await dialog.showMessageBox(win!, { type: 'warning', message: `Xóa hẳn ${ids.length} hồ sơ?`, detail: 'Cookie và dữ liệu đăng nhập sẽ mất và không khôi phục được.', buttons: ['Hủy', 'Xóa hẳn'], defaultId: 0, cancelId: 0 }); if (r.response === 1) for (const id of ids) svc.purge(id); },
+  start: async (id: string) => { const { warnings, geo } = await svc.start(id); return { warnings, geo }; }, stop: (id: string) => svc.stop(id),
+  check: async (id: string) => { const s = svc.session(id); if (!s) throw new Error('Hãy mở hồ sơ trước'); for (const url of ['https://abrahamjuliot.github.io/creepjs/', 'https://www.browserscan.net/', 'https://pixelscan.net/fingerprint-check', 'https://iphey.com/']) await s.cdp.send('Target.createTarget', { url }); },
+  importProxies: (text: string, kind: any) => svc.importProxies(text, kind), addNord: (u: string, pw: string) => svc.addNord(u, pw), nordCountries: () => svc.nordCountries(), nordSwitch: (id: string, code: string, lang: string) => svc.nordSwitch(id, code, lang || undefined), checkProxy: (id: string) => svc.checkProxy(id), deleteProxy: (id: string) => { svc.store.deleteProxy(id); push(); },
+  exportCookies: async (id: string) => save(`cookie-${safe(svc.store.profile(id).name)}.json`, JSON.stringify(await svc.exportCookies(id), null, 1)),
+  importCookies: async (id: string) => { const t = await open('Cookie', ['json', 'txt']); return t === null ? null : svc.importCookies(id, t); },
+  exportBackup: async (ids: string[], pw: string) => save(`sao-luu-${new Date().toISOString().slice(0, 10)}.adbk`, await svc.exportBackup(ids, pw)),
+  importBackup: async (pw: string) => { const t = await open('Sao lưu', ['adbk']); return t === null ? null : (await svc.importBackup(t, pw)).length; },
+  installPinned: () => install(PINNED),
+  checkEngine: async () => { latest = await svc.engines.latest(); return { version: latest.version, newer: compareVersions(latest.version, svc.defaultEngine() || '0.0.0.0') > 0 }; }, installLatest: () => { if (!latest) throw new Error('Hãy kiểm tra bản mới trước'); return install(latest); },
+  setApi: (on: boolean) => setApi(on), apiToken: () => token(), openData: () => shell.openPath(DATA),
+  // Tự động hóa: kịch bản .mjs trong thư mục scripts, mỗi hồ sơ chạy trong một tiến trình riêng.
+  autoGuide: () => { clipboard.writeText(GUIDE); }, autoSave: (name: string, code: string, overwrite: boolean) => auto.saveScript(name, code, overwrite),
+  autoRun: (file: string, ids: string[], input: Record<string, string>, o: RunOptions) => { auto.run(file, ids, input, o); }, autoStop: () => auto.stop(),
+  autoOpen: (what: 'scripts' | 'out') => shell.openPath(what === 'out' && auto.current() ? auto.current()!.outDir : auto.dir),
+  autoDelete: async (file: string) => { await shell.trashItem(auto.path(file)); push(); }, /* vào Thùng rác của Windows, còn lấy lại được */
+  pickFolder: async () => { const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] }); return r.canceled ? null : r.filePaths[0]; },
+};
+export type Methods = typeof methods;
+
+app.whenReady().then(async () => {
+  svc = new Service(DATA, { seal: (s) => safeStorage.encryptString(s).toString('base64'), open: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')) }, { onChange: push, phoneFonts: app.isPackaged ? join(process.resourcesPath, 'android-fonts') : join(app.getAppPath(), 'assets', 'android-fonts') });
+  auto = new Auto(svc, DATA, (arg) => { const c = utilityProcess.fork(join(__dirname, 'runner.cjs'), [arg], { stdio: 'ignore', serviceName: 'Kịch bản Antidetect' }); return { onMessage: (f) => c.on('message', f), onExit: (f) => c.on('exit', f), kill: () => { c.kill(); } }; }, push);
+  // Card khai trong hồ sơ mới phải cùng hãng với card thật, vì ảnh WebGL vẫn do card thật vẽ.
+  app.getGPUInfo('basic').then((i: any) => { const d = (i.gpuDevice ?? []).find((x: any) => x.active) ?? i.gpuDevice?.[0]; svc.store.gpuVendor = vendorOf(d?.vendorId ?? 0); }).catch(() => {});
+  Menu.setApplicationMenu(null);
+  session.defaultSession.setPermissionRequestHandler((_w, p, cb) => cb(p === 'clipboard-sanitized-write'));
+  const page = pathToFileURL(join(import.meta.dirname ?? __dirname, 'index.html')).href;
+  ipcMain.handle('call', async (e, name: string, args: unknown[]) => {
+    if (e.senderFrame?.url !== page || !Object.hasOwn(methods, name)) throw new Error('Yêu cầu không hợp lệ');
+    try { return { ok: await (methods as any)[name](...args) }; } catch (err) { return { error: (err as Error).message }; }
+  });
+  win = new BrowserWindow({ width: 1240, height: 780, minWidth: 900, minHeight: 560, show: false, title: 'Antidetect', webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  win.webContents.on('will-navigate', (e) => e.preventDefault()); win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.once('ready-to-show', () => win!.show()); win.on('closed', () => { win = null; }); await win.loadURL(page);
+  if (svc.store.setting('api')) await setApi(true);
+});
+app.on('second-instance', () => { win?.restore(); win?.focus(); });
+app.on('window-all-closed', () => app.quit());
+app.on('before-quit', (e) => { if (quitting || !svc) return; e.preventDefault(); quitting = true; auto?.stop(); svc.stopAll().finally(() => { svc.close(); app.quit(); }); });

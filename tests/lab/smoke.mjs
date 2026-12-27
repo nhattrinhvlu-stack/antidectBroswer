@@ -1,0 +1,5 @@
+import { chromium } from 'playwright-core'; import { rmSync } from 'node:fs'; import { resolve } from 'node:path';
+const d=resolve('.data/test/smoke'); const c=await chromium.launchPersistentContext(d,{executablePath:process.argv[2],headless:false,args:['--fingerprint=777','--fingerprint-brand=Chrome','--fingerprint-hardware-concurrency=12','--timezone=America/New_York']});
+const p=await c.newPage(); await p.goto('https://example.com');
+console.log(await p.evaluate(async()=>{const g=document.createElement('canvas').getContext('webgl');const e=g.getExtension('WEBGL_debug_renderer_info');return JSON.stringify({ua:navigator.userAgent,wd:navigator.webdriver,cores:navigator.hardwareConcurrency,mem:navigator.deviceMemory,tz:Intl.DateTimeFormat().resolvedOptions().timeZone,off:new Date(2026,0,1).getTimezoneOffset(),gpu:g.getParameter(e.UNMASKED_RENDERER_WEBGL),ch:await navigator.userAgentData.getHighEntropyValues(['fullVersionList','platformVersion'])},null,1)}));
+await c.close(); rmSync(d,{recursive:true,force:true,maxRetries:8,retryDelay:300}); process.exit(0)

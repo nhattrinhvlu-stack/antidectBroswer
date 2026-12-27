@@ -1,0 +1,5 @@
+import { build } from 'esbuild'; import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
+rmSync('dist', { recursive: true, force: true }); mkdirSync('dist');
+const o = { bundle: true, minify: false, logLevel: 'warning' };
+await Promise.all([build({ ...o, entryPoints: ['src/main.ts'], outfile: 'dist/main.cjs', platform: 'node', format: 'cjs', target: 'node22', external: ['electron'], loader: { '.md': 'text' }, define: { 'import.meta.dirname': '__dirname' } }), build({ ...o, entryPoints: ['src/runner.ts'], outfile: 'dist/runner.cjs', platform: 'node', format: 'cjs', target: 'node22', external: ['electron', 'playwright-core'] }), /* playwright-core nằm nguyên trong node_modules của app: nó tự đọc file cạnh mình nên không gộp được */ build({ ...o, entryPoints: ['src/preload.ts'], outfile: 'dist/preload.cjs', platform: 'node', format: 'cjs', external: ['electron'] }), build({ ...o, entryPoints: ['src/ui/ui.tsx'], outfile: 'dist/ui.js', platform: 'browser', target: 'chrome140', jsx: 'automatic', minify: true, define: { 'process.env.NODE_ENV': '"production"' } })]);
+for (const f of ['index.html', 'ui.css']) copyFileSync('src/ui/' + f, 'dist/' + f);

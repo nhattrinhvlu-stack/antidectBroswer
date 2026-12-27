@@ -1,0 +1,81 @@
+# API của Antidetect
+
+Bật trong **Cài đặt**, rồi sao chép token. Địa chỉ gốc: `http://127.0.0.1:35111/v1`. App phải đang mở.
+
+Mọi yêu cầu cần `Authorization: Bearer <token>`. Dữ liệu gửi và nhận đều là JSON. API chỉ nhận kết nối từ máy này và từ chối yêu cầu do trang web gửi. Ai có token thì mở được hồ sơ và đọc được cookie, nên đừng chia sẻ token.
+
+Ví dụ chạy được ngay: [examples/antidetect.py](../examples/antidetect.py), [examples/antidetect.mjs](../examples/antidetect.mjs).
+
+## Hồ sơ
+
+| Lệnh | Việc |
+|---|---|
+| `GET /profiles` | Danh sách. Lọc bằng `search` (tên, nhãn, ghi chú), `folder`, `tag`, `state` (`starting`, `running`, `stopping`, `stopped`), `proxyId` (để trống là hồ sơ không proxy), `limit`, `offset`. Tổng số nằm ở header `X-Total-Count` |
+| `POST /profiles` | Tạo. Thêm `count` (1 đến 500) để tạo hàng loạt, `proxyIds` để chia đều proxy. Luôn trả về danh sách |
+| `GET /profiles/{id}` | Một hồ sơ, kèm `state` và `wsEndpoint` nếu đang mở bằng API |
+| `PATCH /profiles/{id}` | Sửa, chỉ gửi trường cần đổi |
+| `DELETE /profiles/{id}` | Bỏ vào thùng rác. Phải đóng hồ sơ trước |
+| `POST /profiles/{id}/clone` | Nhân bản cài đặt, sinh danh tính mới |
+| `POST /profiles/{id}/start` | Mở. Trả `wsEndpoint`, `geo`, `warnings` |
+| `POST /profiles/{id}/stop` | Đóng |
+| `POST /stop-all` | Đóng tất cả |
+
+Trường khi tạo và sửa: `name`, `folder`, `tags` (cách nhau bằng dấu phẩy), `notes`, `proxyId` (`null` là bỏ proxy), `timezone` và `language` (`auto` là theo IP), `startUrl`, `gpuMode` (`varied` hoặc `real`), `extensions` (danh sách thư mục tiện ích đã giải nén), `engine`.
+
+Viết sai tên trường thì API báo lỗi chứ không lờ đi, để hồ sơ không mở bằng IP thật chỉ vì gõ nhầm `proxyId`.
+
+**Đọc `warnings` sau mỗi lần mở.** Ở đó có cảnh báo hồ sơ không có proxy, trùng IP với hồ sơ khác, hoặc IP đổi quốc gia. Proxy hỏng thì hồ sơ không mở và API trả lỗi.
+
+## Cookie
+
+| Lệnh | Việc |
+|---|---|
+| `GET /profiles/{id}/cookies` | Xuất toàn bộ cookie |
+| `POST /profiles/{id}/cookies` | Nhập. Gửi thẳng mảng JSON (Cookie-Editor, EditThisCookie), hoặc `{"text": "..."}` với cookies.txt |
+
+Hồ sơ đang đóng thì app mở ẩn trong chốc lát, không có mạng, rồi đóng lại.
+
+## Thùng rác
+
+| Lệnh | Việc |
+|---|---|
+| `GET /trash` | Danh sách, lọc như `/profiles`. Hồ sơ trong đây bị xóa hẳn sau 7 ngày |
+| `POST /trash/{id}/restore` | Khôi phục |
+| `DELETE /trash/{id}` | **Xóa hẳn, không lấy lại được** |
+
+## Proxy
+
+| Lệnh | Việc |
+|---|---|
+| `GET /proxies`, `GET /proxies/{id}` | Xem, không kèm mật khẩu |
+| `POST /proxies` | Thêm: `{"text": "host:port:user:pass", "kind": "http"}`. Mỗi dòng một proxy, `kind` là `http`, `https` hoặc `socks5`. Trả `ids` và `errors` |
+| `POST /proxies/{id}/check` | Kiểm tra, trả IP, quốc gia, múi giờ |
+| `GET /nord/countries` | Các nước NordVPN có máy chủ: `[{"id": 30, "code": "BR", "name": "Brazil"}]` |
+| `POST /profiles/{id}/nord` | Đổi IP NordVPN cho hồ sơ đang đóng: `{"country": "BR", "language": "en-US"}` (`language` không bắt buộc). Cần đã lưu đăng nhập NordVPN trong mục Proxy. Trả `{host, geo}` |
+| `DELETE /proxies/{id}` | Xóa. Không xóa được khi còn hồ sơ dùng, kể cả trong thùng rác |
+
+## Sao lưu
+
+| Lệnh | Việc |
+|---|---|
+| `POST /backup` | `{"ids": [...], "password": "ít nhất 8 ký tự"}`, trả `{"data": "..."}` đã mã hóa. Ghi `data` ra file `.adbk` thì mở được trong app |
+| `POST /restore` | `{"data": "...", "password": "..."}`, trả danh sách hồ sơ mới |
+
+Bản sao lưu có thông tin hồ sơ, proxy và cookie; không có lịch sử, dấu trang, localStorage và tiện ích.
+
+## Khác
+
+| Lệnh | Việc |
+|---|---|
+| `GET /` | Lõi đã cài, số hồ sơ, số hồ sơ đang mở |
+| `GET /engines` | Các lõi đã cài |
+
+## Mã lỗi
+
+Lỗi trả về `{"error": "..."}`. `400` sai dữ liệu hoặc không làm được lúc này, `401` sai token, `403` gọi từ trang web, `404` không có, `413` dữ liệu quá 50 MB.
+
+## Lưu ý khi viết script
+
+- Dùng `browser.contexts()[0]` có sẵn. Tạo context mới thì không có cookie của hồ sơ.
+- Đừng đổi user agent, viewport hay múi giờ qua Playwright, vì sẽ lệch với danh tính của hồ sơ.
+- Hồ sơ mở bằng tay trong app không có `wsEndpoint`. Muốn điều khiển thì đóng rồi mở lại bằng API.

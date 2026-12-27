@@ -1,0 +1,101 @@
+// Tự động hóa: thư mục kịch bản (.mjs do người dùng hoặc AI viết) và việc chạy một kịch bản trên nhiều hồ sơ.
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Service } from './service.ts';
+
+export interface ScriptInfo { file: string; name: string; description: string; inputs: { key: string; label: string; value: string }[] }
+export type ItemState = 'waiting' | 'starting' | 'running' | 'done' | 'error' | 'stopped';
+export interface RunItem { id: string; name: string; state: ItemState; logs: string[]; result: string; error: string }
+export interface RunInfo { script: string; startedAt: number; endedAt: number | null; outDir: string; items: RunItem[] }
+export interface RunOptions { parallel?: number; closeAfter?: boolean; timeoutMin?: number }
+/** Tiến trình con chạy runner; app dùng utilityProcess, test dùng child_process. */
+export interface Child { onMessage(fn: (m: any) => void): void; onExit(fn: (code: number | null) => void): void; kill(): void }
+
+const SAMPLE = `// @name Mẫu: lấy tiêu đề trang
+// @description Vào một địa chỉ, đọc tiêu đề, chụp ảnh màn hình. Dùng để thử bộ chạy.
+// @input url | Địa chỉ trang | https://api.ipify.org
+
+export default async function ({ page, profile, input, log, save }) {
+  log('Mở', input.url, 'bằng hồ sơ', profile.name);
+  await page.goto(input.url, { waitUntil: 'domcontentloaded' });
+  const title = await page.title();
+  const text = (await page.locator('body').innerText()).slice(0, 200);
+  await save('man-hinh.png', await page.screenshot());
+  return { title, text };
+}
+`;
+const safe = (s: string) => s.replace(/[^\p{L}\p{N} _-]/gu, '_').trim().slice(0, 60);
+
+export function parseHeader(file: string, code: string): ScriptInfo {
+  const info: ScriptInfo = { file, name: file.replace(/\.mjs$/i, ''), description: '', inputs: [] };
+  for (const m of code.matchAll(/^\/\/\s*@(name|description|input)\s+(.+)$/gm)) {
+    const v = m[2]!.trim();
+    if (m[1] === 'name') info.name = v.slice(0, 80); else if (m[1] === 'description') info.description = v.slice(0, 300);
+    else { const [key, label, ...rest] = v.split('|').map((x) => x.trim()); if (key && /^[A-Za-z_]\w*$/.test(key) && !info.inputs.some((i) => i.key === key)) info.inputs.push({ key, label: label || key, value: rest.join('|') }); }
+  }
+  return info;
+}
+
+export class Auto {
+  dir: string; svc: Service; dataDir: string; fork: (arg: string) => Child; onChange: () => void; #run: RunInfo | null = null; #children = new Set<Child>(); #stopped = false;
+  constructor(svc: Service, dataDir: string, fork: (arg: string) => Child, onChange: () => void = () => {}) {
+    this.svc = svc; this.dataDir = dataDir; this.fork = fork; this.onChange = onChange; this.dir = join(dataDir, 'scripts');
+    if (!existsSync(this.dir)) { mkdirSync(this.dir, { recursive: true }); writeFileSync(join(this.dir, 'mau-lay-tieu-de.mjs'), SAMPLE); }
+  }
+  list(): ScriptInfo[] { return readdirSync(this.dir).filter((f) => /\.mjs$/i.test(f)).sort((a, b) => a.localeCompare(b, 'vi')).map((f) => { try { return parseHeader(f, readFileSync(join(this.dir, f), 'utf8')); } catch { return parseHeader(f, ''); } }); }
+  path(file: string) { if (!/^[^\\/:*?"<>|]+\.mjs$/i.test(file) || !existsSync(join(this.dir, file))) throw new Error('Không có kịch bản ' + file); return join(this.dir, file); }
+  /** Lưu mã dán từ AI thành một file kịch bản. Bỏ hàng rào ``` nếu có. */
+  saveScript(name: string, code: string, overwrite = false): string {
+    const body = code.replace(/^\s*```[a-z]*\s*\n/i, '').replace(/\n```\s*$/, '\n').trim() + '\n';
+    if (!/export\s+default\s+(async\s+)?function|export\s+default\s+async\s*\(/.test(body)) throw new Error('Mã chưa đúng dạng: thiếu "export default async function". Hãy đưa file hướng dẫn cho AI rồi nhờ viết lại.');
+    const file = (safe(name || parseHeader('', body).name) || 'kich-ban').replace(/ +/g, '-').toLowerCase() + '.mjs';
+    if (existsSync(join(this.dir, file)) && !overwrite) throw new Error(`Đã có kịch bản ${file}. Đổi tên khác, hoặc chọn ghi đè.`);
+    writeFileSync(join(this.dir, file), body); this.onChange(); return file;
+  }
+  current() { return this.#run; }
+  busy() { return !!this.#run && this.#run.endedAt === null; }
+
+  run(file: string, ids: string[], input: Record<string, string>, o: RunOptions = {}): RunInfo {
+    if (this.busy()) throw new Error('Đang chạy một kịch bản khác. Hãy chờ xong hoặc bấm Dừng.');
+    const script = this.path(file); if (!ids.length) throw new Error('Hãy chọn ít nhất một hồ sơ');
+    const profiles = ids.map((id) => this.svc.store.profile(id)), parallel = Math.min(Math.max(Math.trunc(o.parallel ?? 3) || 1, 1), 10), stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 19).replace(/[T:]/g, '-');
+    const outDir = join(this.dataDir, 'automation', file.replace(/\.mjs$/i, ''), stamp); mkdirSync(outDir, { recursive: true });
+    const run: RunInfo = { script: file, startedAt: Date.now(), endedAt: null, outDir, items: profiles.map((p) => ({ id: p.id, name: p.name, state: 'waiting', logs: [], result: '', error: '' })) };
+    this.#run = run; this.#stopped = false; this.onChange();
+    const note = (it: RunItem, line: string) => { it.logs.push(line); if (it.logs.length > 200) it.logs.shift(); try { appendFileSync(join(outDir, 'nhat-ky.txt'), `${new Date().toLocaleTimeString('vi-VN')} [${it.name}] ${line}\n`); } catch { /* ổ đầy: vẫn chạy tiếp */ } this.onChange(); };
+    const one = async (it: RunItem, index: number) => {
+      const p = profiles[index]!; let opened = false;
+      try {
+        it.state = 'starting'; this.onChange();
+        let ws = this.svc.session(p.id)?.wsEndpoint ?? null;
+        if (!ws) {
+          if (this.svc.states()[p.id]) throw new Error('Hồ sơ đang mở bằng tay. Hãy đóng nó lại để kịch bản tự mở.');
+          const r = await this.svc.start(p.id, { automation: true }); opened = true; ws = r.wsEndpoint; for (const w of r.warnings) note(it, 'Lưu ý: ' + w);
+        }
+        if (this.#stopped) throw new Error('Đã dừng');
+        it.state = 'running'; this.onChange();
+        await new Promise<void>((ok, fail) => {
+          const arg = Buffer.from(JSON.stringify({ script, ws, profile: { id: p.id, name: p.name, folder: p.folder, tags: p.tags, notes: p.notes, phone: p.phone }, input, outDir, index, total: profiles.length })).toString('base64');
+          const c = this.fork(arg); this.#children.add(c); let settled = false;
+          const timer = setTimeout(() => { it.error = `Quá ${o.timeoutMin ?? 30} phút nên bị dừng`; c.kill(); }, (o.timeoutMin ?? 30) * 6e4);
+          c.onMessage((m) => { if (typeof m?.log === 'string') note(it, m.log); else if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; });
+          /* Tin báo kết quả có thể tới sau sự kiện thoát vài mili giây (đã gặp khi chạy 2 hồ sơ cùng lúc): thoát êm mà chưa có kết quả thì chờ thêm một nhịp rồi mới kết luận. */
+          c.onExit((code) => { clearTimeout(timer); this.#children.delete(c); const end = () => { if (settled && !it.error) ok(); else fail(new Error(it.error || (this.#stopped ? 'Đã dừng' : `Kịch bản thoát giữa chừng (mã ${code})`))); };
+            if (code === 0 && !settled && !it.error && !this.#stopped) setTimeout(end, 800); else end(); });
+        });
+        it.state = 'done'; note(it, 'Xong' + (it.result ? ': ' + it.result.slice(0, 300) : ''));
+      } catch (e) { it.error = (e as Error).message; it.state = this.#stopped ? 'stopped' : 'error'; note(it, 'Lỗi: ' + it.error); }
+      finally { if (opened && o.closeAfter !== false) await this.svc.stop(p.id).catch(() => {}); this.onChange(); }
+    };
+    const queue = run.items.map((it, i) => [it, i] as const);
+    void Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, async (_, w) => { await new Promise((r) => setTimeout(r, w * 1500)); for (let job; !this.#stopped && (job = queue.shift()); ) await one(job[0], job[1]); })).then(() => {
+      for (const it of run.items) if (it.state === 'waiting') it.state = 'stopped';
+      const rows = run.items.map((it) => { let result: unknown = it.result; try { result = it.result ? JSON.parse(it.result) : null; } catch { /* để nguyên chữ */ } return { profile: it.name, state: it.state, error: it.error, result }; });
+      try { writeFileSync(join(outDir, 'ket-qua.json'), JSON.stringify(rows, null, 1)); } catch { /* ổ đầy */ }
+      run.endedAt = Date.now(); this.onChange();
+    });
+    return run;
+  }
+  stop() { this.#stopped = true; for (const c of this.#children) c.kill(); this.onChange(); }
+  async done() { while (this.busy()) await new Promise((r) => setTimeout(r, 100)); return this.#run!; }
+}

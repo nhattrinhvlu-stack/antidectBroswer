@@ -1,0 +1,7 @@
+import { writeFileSync } from 'node:fs'; import { resolve } from 'node:path'; import { chromium, type BrowserContext } from 'playwright-core'; import { attach, tempService } from '../helpers.ts'; import { GEO_URLS } from '../../src/core/proxy.ts';
+const t = tempService(GEO_URLS);
+const visit = async (n: string, ctx: BrowserContext) => { const g = await ctx.newPage(); try { await g.goto('https://iphey.com/', { waitUntil: 'domcontentloaded', timeout: 25000 }); await g.waitForTimeout(22000); writeFileSync(`.data/lab/iphey-${n}.txt`, await g.evaluate(() => document.body.innerText)); await g.screenshot({ path: `.data/lab/iphey-${n}.png` }); } catch (e) { writeFileSync(`.data/lab/iphey-${n}.txt`, 'ERR ' + e); } };
+try { await Promise.all([
+  ...(['varied', 'varied', 'varied', 'real'] as const).map(async (gpuMode, i) => { const p = t.svc.create({ name: 'I' + i, gpuMode })[0]!; const { b, ctx } = await attach((await t.svc.start(p.id, { automation: true })).wsEndpoint!); await visit(`${i}-${gpuMode}`, ctx); await b.close(); }),
+  (async () => { const c = await chromium.launchPersistentContext(resolve(t.dir, 'chrome'), { executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: false, viewport: null, ignoreDefaultArgs: ['--enable-automation'], args: ['--disable-blink-features=AutomationControlled'] }); await visit('chrome', c); await c.close(); })(),
+]); } finally { await t.dispose(); } process.exit(0);

@@ -1,0 +1,13 @@
+Phông chữ của Android, cho hồ sơ điện thoại. Tải ngày 26/12/2026 từ kho chính thức, không sửa nội dung file.
+
+Roboto-*.ttf                 github.com/googlefonts/roboto-2 (src/hinted)                       Apache License 2.0
+NotoSerif-*.ttf              github.com/notofonts/notofonts.github.io (fonts/NotoSerif)         SIL Open Font License 1.1
+NotoSansSymbols*-Regular.ttf github.com/notofonts/notofonts.github.io                           SIL Open Font License 1.1
+NotoColorEmoji.ttf           github.com/googlefonts/noto-emoji (2D/fonts/NotoColorEmoji_WindowsCompatible.ttf)  SIL Open Font License 1.1
+DroidSansMono.ttf            android.googlesource.com/platform/frameworks/base (data/fonts)     Apache License 2.0
+CutiveMono-Regular.ttf       github.com/google/fonts (ofl/cutivemono)                           SIL Open Font License 1.1
+ComingSoon-Regular.ttf       github.com/google/fonts (apache/comingsoon)                        Apache License 2.0
+DancingScript-Regular.ttf    github.com/google/fonts (ofl/dancingscript), bản biến thiên        SIL Open Font License 1.1
+CarroisGothicSC-Regular.ttf  github.com/google/fonts (ofl/carroisgothicsc)                      SIL Open Font License 1.1
+
+Không kèm Noto Sans CJK (19 MB): chữ Trung, Nhật, Hàn trên hồ sơ điện thoại dùng phông của Windows.
