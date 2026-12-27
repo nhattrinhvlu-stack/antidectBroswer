@@ -10,6 +10,7 @@ import { Auto, type RunOptions } from './core/auto.ts';
 import { compareVersions, PINNED, type EngineRelease } from './core/engine.ts';
 import { Service } from './core/service.ts';
 import { vendorOf } from './core/gpus.ts';
+import { checkUpdate, keepArgs, stageUpdate, swapCommand, type AppRelease } from './core/update.ts'; import { spawn } from 'node:child_process';
 
 // Dữ liệu nằm cạnh dự án khi chạy từ release/win-unpacked, vì ổ C có thể rất ít chỗ.
 function dataDir(): string {
@@ -48,8 +49,29 @@ const save = async (defaultPath: string, text: string) => { const r = await dial
 const safe = (s: string) => s.replace(/[^\p{L}\p{N} _-]/gu, '_').slice(0, 60);
 
 let latest: EngineRelease | null = null;
+// Cập nhật app: chỉ cho bản mang đi, nơi app và data cùng một thư mục mà app được phép ghi.
+const APP_DIR = dirname(app.getPath('exe')), UPDATE_DIR = join(DATA, 'update'), PORTABLE = app.isPackaged && resolve(DATA) === resolve(APP_DIR, 'data');
+let found: AppRelease | null = null, updating: { ratio: number } | null = null, updated: { ok: boolean; text: string } | null = null;
+try { const r = JSON.parse(readFileSync(join(UPDATE_DIR, 'ket-qua.json'), 'utf8')); updated = r.ok ? { ok: true, text: `Đã cập nhật lên bản ${app.getVersion()}.` } : { ok: false, text: r.error === 'start' ? 'Bản mới không khởi động được nên app đã quay về bản cũ.' : `Chưa cập nhật được, app giữ nguyên bản cũ. Hãy đóng mọi cửa sổ đang mở trong thư mục app rồi thử lại. (${String(r.error).slice(0, 200)})` }; } catch { /* không có lần cập nhật nào vừa chạy */ }
+const tidy = setTimeout(() => rmSync(UPDATE_DIR, { recursive: true, force: true, maxRetries: 3 }), 45_000).unref(); // dọn bản dự phòng sau khi app đã chạy ổn
+async function installUpdate() {
+  if (!PORTABLE) throw new Error('Bản này chạy từ thư mục mã nguồn nên không tự cập nhật. Đóng gói lại bằng npm run portable.');
+  if (updating) throw new Error('Đang cập nhật'); if (!found) throw new Error('Hãy bấm Kiểm tra cập nhật trước');
+  if (Object.keys(svc.states()).length || auto.busy()) throw new Error('Hãy đóng hết hồ sơ và dừng kịch bản đang chạy trước khi cập nhật');
+  updating = { ratio: 0 }; clearTimeout(tidy); push();
+  try {
+    const staged = await stageUpdate(found, UPDATE_DIR, (r) => { if (r - updating!.ratio > 0.01 || r === 1) { updating!.ratio = r; push(); } });
+    if (Object.keys(svc.states()).length) throw new Error('Có hồ sơ vừa được mở. Đóng lại rồi bấm cập nhật lần nữa.');
+    const c = swapCommand({ appDir: APP_DIR, staged, workDir: UPDATE_DIR, pid: process.pid, version: found.version, argLine: keepArgs(process.argv.slice(1)) });
+    // Chỉ đóng app khi script đổi file đã thật sự chạy; không thì app đóng rồi nằm im, người dùng không biết vì sao.
+    let failed = ''; const ch = spawn(c.detached.file, c.detached.args, c.detached.options); ch.once('error', (e) => { failed = e.message; }); ch.unref();
+    for (let i = 0; i < 100 && !failed && !existsSync(join(UPDATE_DIR, 'bat-dau.txt')); i++) await new Promise((r) => setTimeout(r, 200));
+    if (failed || !existsSync(join(UPDATE_DIR, 'bat-dau.txt'))) throw new Error('Không khởi động được bước thay bản mới' + (failed ? ` (${failed})` : '') + '. App giữ nguyên bản cũ.');
+    app.quit();
+  } catch (e) { updating = null; push(); throw e; }
+}
 const methods = {
-  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, installing, api: { on: !!api, error: apiError, port: 35111 }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) } }),
+  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, api: { on: !!api, error: apiError, port: 35111 }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) } }),
   create: (edit: any, count: number, proxyIds?: string[]) => { if (!proxyIds?.length) return svc.create(edit, count).length; const ps = svc.create(edit, count); ps.forEach((p, i) => svc.update(p.id, { proxyId: proxyIds[i % proxyIds.length]! })); return ps.length; },
   update: (id: string, edit: any) => { svc.update(id, edit); }, spreadProxies: (ids: string[]) => svc.spreadProxies(ids), clone: (id: string) => { svc.clone(id); }, trash: (id: string) => svc.trash(id), restore: (id: string) => svc.restore(id),
   purge: async (ids: string[]) => { const r = await dialog.showMessageBox(win!, { type: 'warning', message: `Xóa hẳn ${ids.length} hồ sơ?`, detail: 'Cookie và dữ liệu đăng nhập sẽ mất và không khôi phục được.', buttons: ['Hủy', 'Xóa hẳn'], defaultId: 0, cancelId: 0 }); if (r.response === 1) for (const id of ids) svc.purge(id); },
@@ -61,6 +83,7 @@ const methods = {
   exportBackup: async (ids: string[], pw: string) => save(`sao-luu-${new Date().toISOString().slice(0, 10)}.adbk`, await svc.exportBackup(ids, pw)),
   importBackup: async (pw: string) => { const t = await open('Sao lưu', ['adbk']); return t === null ? null : (await svc.importBackup(t, pw)).length; },
   installPinned: () => install(PINNED),
+  checkUpdate: async () => { found = await checkUpdate(app.getVersion()); push(); return found ? { version: found.version, size: found.size } : null; }, installUpdate, seenUpdate: () => { updated = null; push(); },
   checkEngine: async () => { latest = await svc.engines.latest(); return { version: latest.version, newer: compareVersions(latest.version, svc.defaultEngine() || '0.0.0.0') > 0 }; }, installLatest: () => { if (!latest) throw new Error('Hãy kiểm tra bản mới trước'); return install(latest); },
   setApi: (on: boolean) => setApi(on), apiToken: () => token(), openData: () => shell.openPath(DATA),
   // Tự động hóa: kịch bản .mjs trong thư mục scripts, mỗi hồ sơ chạy trong một tiến trình riêng.

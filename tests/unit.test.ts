@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite'; import { rmSync } from 'node:fs'; import { CARDS, parseGpu, ramOf, vendorOf } from '../src/core/gpus.ts'; import { Store } from '../src/core/store.ts';
+import { checkUpdate, keepArgs, parseRelease, stageUpdate, swapCommand, updateApi, UPDATE_API } from '../src/core/update.ts'; import { execFileSync, spawn } from 'node:child_process'; import { createHash } from 'node:crypto'; import { createServer } from 'node:http'; import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import assert from 'node:assert/strict'; import { test } from 'node:test'; import { resolve } from 'node:path';
 import { parseProxy, proxyUrl } from '../src/core/proxy.ts'; import { parseCookies } from '../src/core/service.ts'; import { decryptBackup, encryptBackup } from '../src/core/backup.ts'; import { engineArgs, pickScreen, resolveLocale, textRendering } from '../src/core/identity.ts'; import { compareVersions, Engines } from '../src/core/engine.ts'; import { startApi } from '../src/core/api.ts'; import { tempService } from './helpers.ts';
 test('đọc các kiểu proxy', () => {
@@ -89,3 +90,55 @@ test('chia proxy: chỉ gán cho hồ sơ chưa có, chia đều, báo khi phả
     assert.equal(svc.create({ name: 'Mới' })[0]!.screen, 'auto'); assert.equal(svc.clone(ps[0]!.id).screen, 'auto');
   } finally { void dispose(); }
 });
+
+const REL = (o: any = {}) => ({ tag_name: 'v0.2.0', body: 'ghi chú', assets: [{ name: 'Antidetect-0.2.0-loi-159.zip', size: 10, digest: 'sha256:' + 'a'.repeat(64), browser_download_url: 'https://github.com/nhattrinhvlu-stack/antidectBroswer/releases/download/v0.2.0/Antidetect-0.2.0-loi-159.zip' }], ...o });
+test('cập nhật app: đọc bản phát hành, từ chối gói lạ hoặc thiếu mã băm', () => {
+  assert.equal(parseRelease(REL(), '0.1.0')!.version, '0.2.0'); assert.equal(parseRelease(REL(), '0.2.0'), null, 'cùng bản thì thôi'); assert.equal(parseRelease(REL(), '0.3.0'), null);
+  assert.equal(parseRelease(REL({ tag_name: 'v0.1.0-loi-159' }), '0.0.1'), null, 'nhãn không đúng dạng thì bỏ qua'); assert.equal(parseRelease(REL({ prerelease: true }), '0.1.0'), null); assert.equal(parseRelease({}, '0.1.0'), null);
+  assert.throws(() => parseRelease(REL({ assets: [] }), '0.1.0'), /chưa có file/);
+  assert.throws(() => parseRelease(REL({ assets: [{ ...REL().assets[0], browser_download_url: 'https://evil.test/Antidetect-0.2.0.zip' }] }), '0.1.0'), /không thuộc kho/);
+  assert.throws(() => parseRelease(REL({ assets: [{ ...REL().assets[0], browser_download_url: 'https://github.com/nguoi-khac/repo/releases/download/v1/Antidetect-0.2.0.zip' }] }), '0.1.0'), /không thuộc kho/);
+  assert.throws(() => parseRelease(REL({ assets: [{ ...REL().assets[0], digest: null }] }), '0.1.0'), /thiếu mã băm/);
+  assert.equal(updateApi('https://evil.test/latest'), UPDATE_API, 'không nhận máy chủ lạ'); assert.equal(updateApi('http://127.0.0.1:99/latest'), 'http://127.0.0.1:99/latest'); assert.equal(updateApi('http://127.0.0.1.evil.test:99/x'), UPDATE_API);
+  assert.equal(keepArgs(['--remote-debugging-port=9901', 'C:\\x y\\z', '--a; rm', '--ok', '--x="1 2"']), '--remote-debugging-port=9901 --ok');
+});
+
+test('cập nhật app: tải, so mã băm, giải nén; sai mã băm hoặc sai cấu trúc thì không cài', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'cập nhật ')), pkg = join(base, 'goi', 'Antidetect'); mkdirSync(join(pkg, 'resources'), { recursive: true }); mkdirSync(join(pkg, 'data', 'engines', '1.2.3.4'), { recursive: true });
+  writeFileSync(join(pkg, 'Antidetect.exe'), 'moi'); writeFileSync(join(pkg, 'resources', 'app.asar'), 'asar'); writeFileSync(join(pkg, 'data', 'engines', '1.2.3.4', 'chrome.exe'), 'loi');
+  const tar = join(process.env.SystemRoot!, 'System32', 'tar.exe'), zip = join(base, 'a.zip'); execFileSync(tar, ['-a', '-cf', '../a.zip', 'Antidetect'], { cwd: join(base, 'goi') });
+  mkdirSync(join(pkg, 'data', 'profiles')); const bad = join(base, 'b.zip'); execFileSync(tar, ['-a', '-cf', '../b.zip', 'Antidetect'], { cwd: join(base, 'goi') });
+  const srv = createServer((q, r) => { if (q.url === '/latest') return r.end(JSON.stringify(mk(zip, 'a.zip'))); r.end(readFileSync(q.url === '/b.zip' ? bad : zip)); }); await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok));
+  const o = `http://127.0.0.1:${(srv.address() as any).port}`, mk = (f: string, n: string) => { const b = readFileSync(f); return REL({ assets: [{ name: 'Antidetect-0.2.0-loi-1.zip', size: b.length, digest: 'sha256:' + createHash('sha256').update(b).digest('hex'), browser_download_url: `${o}/${n}` }] }); };
+  try {
+    const rel = (await checkUpdate('0.1.0', o + '/latest'))!; assert.equal(rel.version, '0.2.0'); let last = 0;
+    const root = await stageUpdate(rel, join(base, 'up'), (r) => { last = r; }); assert.equal(last, 1); assert.equal(readFileSync(join(root, 'Antidetect.exe'), 'utf8'), 'moi'); assert.ok(existsSync(join(root, 'data', 'engines', '1.2.3.4', 'chrome.exe'))); assert.ok(!existsSync(join(base, 'up', 'ban-moi.zip')));
+    await assert.rejects(stageUpdate({ ...rel, sha256: 'b'.repeat(64) }, join(base, 'up2'), () => {}), /không khớp mã băm/); assert.ok(!existsSync(join(base, 'up2')), 'tải hỏng thì dọn sạch');
+    await assert.rejects(stageUpdate({ ...rel, size: rel.size - 1 }, join(base, 'up3'), () => {}), /lớn hơn kích thước/);
+    await assert.rejects(stageUpdate({ ...parseRelease(mk(bad, 'b.zip'), '0.1.0', o + '/latest')! }, join(base, 'up4'), () => {}), /không đúng cấu trúc/, 'gói kèm dữ liệu hồ sơ thì từ chối');
+  } finally { srv.close(); rmSync(base, { recursive: true, force: true, maxRetries: 5 }); }
+});
+
+test('cập nhật app: script đổi file giữ nguyên data; file bị khóa hoặc bản mới chết ngay thì trả bản cũ về', { timeout: 120_000 }, async () => {
+  const base = mkdtempSync(join(tmpdir(), 'đổi bản ')), node = process.execPath, wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  // "App" giả: bản sao node.exe. Chạy không tham số thì thoát ngay (bản mới hỏng); có --input-type... thì không dùng được, nên bản tốt chạy qua tham số --eval giữ tiến trình sống.
+  const make = (name: string, tag: string) => { const app = join(base, name), nw = join(app, 'data', 'update', 'moi', 'Antidetect');
+    mkdirSync(join(app, 'resources'), { recursive: true }); mkdirSync(join(app, 'data', 'engines', '1.0.0.0'), { recursive: true }); mkdirSync(join(app, 'data', 'profiles', 'p1'), { recursive: true }); mkdirSync(join(nw, 'resources'), { recursive: true }); mkdirSync(join(nw, 'data', 'engines', '1.0.0.0'), { recursive: true }); mkdirSync(join(nw, 'data', 'engines', '2.0.0.0'), { recursive: true });
+    cpSync(node, join(app, 'App.exe')); cpSync(node, join(nw, 'App.exe')); writeFileSync(join(app, 'resources', 'v.txt'), 'cũ'); writeFileSync(join(nw, 'resources', 'v.txt'), 'mới'); writeFileSync(join(app, 'ghi-chu-cua-toi.txt'), 'riêng'); writeFileSync(join(app, 'data', 'profiles', 'p1', 'Cookies'), 'cookie ' + tag);
+    writeFileSync(join(app, 'data', 'engines', '1.0.0.0', 'chrome.dll'), 'lõi cũ'); writeFileSync(join(nw, 'data', 'engines', '1.0.0.0', 'chrome.dll'), 'lõi mới'); writeFileSync(join(nw, 'data', 'engines', '2.0.0.0', 'chrome.dll'), 'lõi 2'); return { app, nw, work: join(app, 'data', 'update') }; };
+  const swap = (x: { app: string; nw: string; work: string }, argLine: string) => { const c = swapCommand({ appDir: x.app, staged: x.nw, workDir: x.work, pid: 999_999, version: '9.9.9', argLine, exe: 'App.exe', wait: 3 }); try { execFileSync(c.direct.file, c.direct.args, { stdio: 'ignore', env: c.direct.env }); return 0; } catch (e: any) { return e.status as number; } };
+  const read = (x: { app: string; work: string }) => ({ v: readFileSync(join(x.app, 'resources', 'v.txt'), 'utf8'), dll: readFileSync(join(x.app, 'data', 'engines', '1.0.0.0', 'chrome.dll'), 'utf8'), e2: existsSync(join(x.app, 'data', 'engines', '2.0.0.0')), mine: readFileSync(join(x.app, 'ghi-chu-cua-toi.txt'), 'utf8'), ck: readFileSync(join(x.app, 'data', 'profiles', 'p1', 'Cookies'), 'utf8'), res: JSON.parse(readFileSync(join(x.work, 'ket-qua.json'), 'utf8')) });
+  const killIn = (dir: string) => { try { execFileSync('powershell.exe', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='App.exe'" | Where-Object { $_.ExecutablePath -like '${dir.replace(/'/g, "''")}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`], { stdio: 'ignore' }); } catch { /* không còn tiến trình */ } };
+  try {
+    // 1. Đổi thành công: bản mới sống (chờ 60 giây rồi tự thoát)
+    const a = make('Thành công', 'a'); assert.equal(swap(a, '--eval=setTimeout(Object,60000)'), 0); const ra = read(a);
+    assert.deepEqual({ ...ra, res: ra.res.ok }, { v: 'mới', dll: 'lõi mới', e2: true, mine: 'riêng', ck: 'cookie a', res: true }); assert.equal(ra.res.version, '9.9.9'); assert.equal(readFileSync(join(a.work, 'cu', 'resources', 'v.txt'), 'utf8'), 'cũ', 'bản cũ còn trong thư mục dự phòng');
+    // 2. Bản mới thoát ngay sau khi mở: trả bản cũ về
+    const b = make('Chết ngay', 'b'); assert.equal(swap(b, '--version'), 1); const rb = read(b);
+    assert.deepEqual({ ...rb, res: rb.res }, { v: 'cũ', dll: 'lõi cũ', e2: false, mine: 'riêng', ck: 'cookie b', res: { ok: false, error: 'start' } });
+    // 3. Một file của bản cũ đang bị chương trình khác khóa: không đổi được gì thì giữ nguyên bản cũ
+    const c = make('Bị khóa', 'c'), lock = spawn('powershell.exe', ['-NoProfile', '-Command', `$f=[IO.File]::Open('${join(c.app, 'resources', 'v.txt').replace(/'/g, "''")}','Open','Read','None'); 'ok'; Start-Sleep 60`], { stdio: ['ignore', 'pipe', 'ignore'] }); await new Promise((r) => lock.stdout.once('data', r));
+    const code = swap(c, '--eval=setTimeout(Object,60000)'); lock.kill(); await wait(300); assert.equal(code, 1); const rc = read(c); assert.equal(rc.res.ok, false); assert.deepEqual([rc.v, rc.dll, rc.e2, rc.mine, rc.ck], ['cũ', 'lõi cũ', false, 'riêng', 'cookie c']); assert.ok(existsSync(join(c.app, 'App.exe')));
+  } finally { killIn(base); await wait(500); rmSync(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 400 }); }
+});
+

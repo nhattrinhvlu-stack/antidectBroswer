@@ -471,3 +471,20 @@ Chạy lại bài 40 hồ sơ với màn hình thật 2560x1600: hồ sơ máy t
 Lỗi "Kịch bản thoát giữa chừng (mã 0)" gặp lại ở lượt đầu (2/40 hồ sơ, kịch bản đã lưu đủ file): tin báo kết quả bị rơi khi tiến trình kịch bản thoát, bản sửa chờ 0,8 giây không trị được. Sửa lại: tiến trình kịch bản chờ tin gửi xong mới thoát và ghi kết quả ra file `.xong-<số>.json` để app đọc khi tin rơi. Sau đó chạy bài 40 hồ sơ 3 lần liên tiếp (426 lượt kịch bản): không lỗi nào.
 
 Test trên lõi mới: 34/34 đạt (`unit, mobile, e2e-mobile, e2e-fingerprint, e2e-parity, e2e-screen, e2e-proxy, e2e-data, e2e-api, auto, mcp, mcp-script`).
+
+### Tự cập nhật app (bản 0.1.1, 27/12/2026)
+
+Cài đặt có nút Kiểm tra cập nhật: app hỏi bản phát hành mới nhất trên GitHub, tải ZIP, so kích thước và mã băm SHA-256, giải nén, rồi một script chạy sau khi app thoát sẽ đổi file chương trình và lõi. Thư mục `data` (hồ sơ, proxy, cài đặt) không bị đụng tới, trừ `data/engines`. Chỉ có ở bản mang đi (thư mục `data` cạnh `Antidetect.exe`). Mã: `src/core/update.ts`.
+
+Phát hành bản mới: tăng `version` trong `package.json`, `npm run portable`, tạo bản phát hành có nhãn đúng dạng `vX.Y.Z` kèm file ZIP. Nhãn dạng khác bị bỏ qua.
+
+Ba lỗi gặp khi thử thật, đã sửa:
+
+- Hàm trong script đặt tên `Mv` bị PowerShell coi là bí danh của `Move-Item`, nên danh sách để hoàn tác luôn rỗng và bản cũ không được trả về. Đổi tên hàm sang dạng Động-Danh.
+- Tiến trình con thường của Node chết theo app; kiểu `detached` thì PowerShell không có console và thoát ngay không làm gì. Đi qua `cmd /c start`.
+- Script thừa hưởng cổng mạng đang nghe của app cũ và giữ nó lúc app mới khởi động, nên app mới không mở lại được cổng đó. Script tự mở lại chính nó qua `Start-Process` để không thừa hưởng gì.
+
+Test: `tests/unit.test.ts` (đọc bản phát hành, từ chối địa chỉ lạ hoặc thiếu mã băm; sai mã băm, sai kích thước, gói kèm dữ liệu hồ sơ thì không cài; script đổi đúng, và trả bản cũ về khi một file bị khóa hoặc bản mới thoát ngay). `node tests/update.mjs <zip>`: cập nhật thật trên bản giải nén riêng, 10/10 bước đạt: app tự đóng, mở lại sau 2 giây, file chương trình và lõi là bản mới, hồ sơ và file riêng của người dùng còn nguyên, API cục bộ bật lại, hồ sơ mở được, bản dự phòng được dọn.
+
+Chưa thử: cập nhật trên một máy thứ hai qua mạng thật, và trường hợp phần mềm diệt virus chặn script.
+

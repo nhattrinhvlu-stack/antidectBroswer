@@ -20,7 +20,8 @@ CHUYỂN HỒ SƠ TỪ MÁY KHÁC QUA
 - Sau đó chỉ mở hồ sơ ở MỘT máy. Mở cùng lúc ở hai máy dễ bị trang web nghi ngờ.
 
 CẬP NHẬT
-- Tắt app, giải nén bản mới đè lên thư mục cũ. Hồ sơ trong data được giữ nguyên.
+- Trong app: Cài đặt, bấm Kiểm tra cập nhật, rồi Tải và cập nhật. App tự đóng, thay bản mới và mở lại. Hồ sơ trong data được giữ nguyên.
+- Cách tay: tắt app, giải nén bản mới đè lên thư mục cũ.
 `.replace(/\n/g, '\r\n'));
 rmSync(tmp, { force: true }); execFileSync(join(process.env.SystemRoot, 'System32/tar.exe'), ['-a', '-cf', tmp, 'Antidetect'], { cwd: root, stdio: 'ignore' });
 rmSync(zip, { force: true }); renameSync(tmp, zip); rmSync(root, { recursive: true, force: true }); console.log(zip, Math.round(statSync(zip).size / 2 ** 20), 'MB, lõi', engine, existsSync(zip));
