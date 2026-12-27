@@ -20,7 +20,8 @@ const password = (b: any) => { if (typeof b.password !== 'string' || !b.password
 const h = (s: string) => createHash('sha256').update(s).digest();
 /** API trên máy cho script tự động hóa. Bắt buộc token; từ chối yêu cầu do trang web gửi. */
 const runView = (r: RunInfo | null) => r && { script: r.script, running: r.endedAt === null, outDir: r.outDir, files: existsSync(r.outDir) ? readdirSync(r.outDir) : [], items: r.items.map((i) => ({ id: i.id, profile: i.name, state: i.state, error: i.error, result: i.result.slice(0, 4000), logs: i.logs.slice(-40) })) };
-export async function startApi(svc: Service, port: number, token: string, x?: { auto: Auto; guide: string }): Promise<Server> {
+export interface McpHost { message(m: unknown): Promise<unknown>; close(): Promise<void> }
+export async function startApi(svc: Service, port: number, token: string, x?: { auto: Auto; guide: string; mcp?: McpHost }): Promise<Server> {
   const srv = createServer(async (q, r) => {
     const send = (code: number, body: unknown) => { r.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); r.end(JSON.stringify(body)); };
     try {
@@ -28,9 +29,17 @@ export async function startApi(svc: Service, port: number, token: string, x?: { 
       if (![`127.0.0.1:${actual}`, `localhost:${actual}`].includes(q.headers.host ?? '') || q.headers.origin || q.headers['sec-fetch-site']) return send(403, { error: 'Không cho phép gọi từ trang web' });
       if (!timingSafeEqual(h(q.headers.authorization ?? ''), h('Bearer ' + token))) return send(401, { error: 'Thiếu hoặc sai token' });
       const url = new URL(q.url!, 'http://x'), [, v, kind = '', id, act] = url.pathname.replace(/\/+$/, '').split('/').map(decodeURIComponent), route = `${q.method} ${kind}${id ? '/:id' : ''}${act ? '/' + act : ''}`, query = url.searchParams;
-      if (v !== 'v1') return send(404, { error: 'Không có đường dẫn này' });
+      const isMcp = !!x?.mcp && url.pathname === '/mcp'; if (!isMcp && v !== 'v1') return send(404, { error: 'Không có đường dẫn này' });
       const chunks: Buffer[] = []; let size = 0; for await (const c of q) { size += c.length; if (size > MAX_BODY) return send(413, { error: 'Dữ liệu quá lớn' }); chunks.push(c); }
-      const text = Buffer.concat(chunks).toString('utf8'); let body: any = {}; if (text.trim()) try { body = JSON.parse(text); } catch { return send(400, { error: 'Nội dung gửi lên không phải JSON hợp lệ' }); }
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (isMcp) {
+        // MCP qua HTTP (Streamable HTTP, trả JSON thẳng, không giữ phiên): AI trên máy này nối vào app mà không cần cài Node hay file nào.
+        if (q.method !== 'POST') { r.writeHead(405, { allow: 'POST' }); return r.end(); }
+        let m: any; try { m = JSON.parse(text); } catch { return send(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON không hợp lệ' } }); }
+        const out = Array.isArray(m) ? (await Promise.all(m.map((one) => x!.mcp!.message(one)))).filter(Boolean) : await x!.mcp!.message(m);
+        if (!out || (Array.isArray(out) && !out.length)) { r.writeHead(202); return r.end(); }
+        return send(200, out);
+      } let body: any = {}; if (text.trim()) try { body = JSON.parse(text); } catch { return send(400, { error: 'Nội dung gửi lên không phải JSON hợp lệ' }); }
       const view = (p: Profile) => ({ ...p, state: svc.states()[p.id] ?? 'stopped', wsEndpoint: svc.session(p.id)?.wsEndpoint ?? null });
       switch (route) {
         case 'GET ': return send(200, { engines: svc.engines.installed(), profiles: svc.store.profiles().length, running: Object.keys(svc.states()).length });

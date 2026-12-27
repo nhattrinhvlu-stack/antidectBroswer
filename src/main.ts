@@ -5,11 +5,13 @@ import type { Server } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import GUIDE from '../docs/HUONG-DAN-AI.md';
-import { startApi } from './core/api.ts';
+import { startApi, type McpHost } from './core/api.ts';
 import { Auto, type RunOptions } from './core/auto.ts';
 import { compareVersions, PINNED, type EngineRelease } from './core/engine.ts';
 import { Service } from './core/service.ts';
 import { vendorOf } from './core/gpus.ts';
+// @ts-ignore lõi MCP viết bằng JavaScript thuần để tools/mcp.mjs chạy thẳng bằng Node
+import { createMcp } from '../tools/mcp-core.mjs';
 import { checkUpdate, keepArgs, stageUpdate, swapCommand, type AppRelease } from './core/update.ts'; import { spawn } from 'node:child_process';
 
 // Dữ liệu nằm cạnh dự án khi chạy từ release/win-unpacked, vì ổ C có thể rất ít chỗ.
@@ -28,13 +30,14 @@ function dataDir(): string {
 const DATA = dataDir(); mkdirSync(join(DATA, 'app'), { recursive: true }); app.setPath('userData', join(DATA, 'app'));
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
+let mcp: McpHost | null = null;
 let win: BrowserWindow | null = null, svc: Service, auto: Auto, api: Server | null = null, apiError = '', installing: { version: string; ratio: number } | null = null, quitting = false;
 const push = (() => { let t: NodeJS.Timeout | null = null; return () => { t ??= setTimeout(() => { t = null; win?.webContents.send('changed'); }, 60); }; })();
 
 async function setApi(on: boolean) {
-  if (api) { api.closeAllConnections(); await new Promise((r) => api!.close(r)); api = null; }
+  if (api) { api.closeAllConnections(); await new Promise((r) => api!.close(r)); api = null; await mcp?.close().catch(() => {}); mcp = null; }
   apiError = ''; svc.store.setSetting('api', on ? '1' : '');
-  if (on) try { if (!svc.store.setting('apiToken')) svc.store.setSetting('apiToken', safeStorage.encryptString(randomBytes(24).toString('base64url')).toString('base64')); api = await startApi(svc, 35111, token(), { auto, guide: GUIDE }); } catch (e) { apiError = (e as Error).message; }
+  if (on) try { if (!svc.store.setting('apiToken')) svc.store.setSetting('apiToken', safeStorage.encryptString(randomBytes(24).toString('base64url')).toString('base64')); mcp = createMcp({ api: 'http://127.0.0.1:35111/v1', token, only: [], scripts: !!svc.store.setting('mcpScripts') }) as McpHost; api = await startApi(svc, 35111, token(), { auto, guide: GUIDE, mcp }); } catch (e) { apiError = (e as Error).message; }
   // Máy chủ MCP (tools/mcp.mjs) đọc token từ file này qua ANTIDETECT_TOKEN_FILE. Tắt API thì xóa file.
   try { if (api) writeFileSync(join(DATA, 'api-token.txt'), token()); else rmSync(join(DATA, 'api-token.txt'), { force: true }); } catch { /* không ghi được thì MCP báo thiếu token */ }
   push();
@@ -71,7 +74,7 @@ async function installUpdate() {
   } catch (e) { updating = null; push(); throw e; }
 }
 const methods = {
-  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, api: { on: !!api, error: apiError, port: 35111 }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) } }),
+  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, api: { on: !!api, error: apiError, port: 35111, mcpScripts: !!svc.store.setting('mcpScripts') }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) } }),
   create: (edit: any, count: number, proxyIds?: string[]) => { if (!proxyIds?.length) return svc.create(edit, count).length; const ps = svc.create(edit, count); ps.forEach((p, i) => svc.update(p.id, { proxyId: proxyIds[i % proxyIds.length]! })); return ps.length; },
   update: (id: string, edit: any) => { svc.update(id, edit); }, spreadProxies: (ids: string[]) => svc.spreadProxies(ids), clone: (id: string) => { svc.clone(id); }, trash: (id: string) => svc.trash(id), restore: (id: string) => svc.restore(id),
   purge: async (ids: string[]) => { const r = await dialog.showMessageBox(win!, { type: 'warning', message: `Xóa hẳn ${ids.length} hồ sơ?`, detail: 'Cookie và dữ liệu đăng nhập sẽ mất và không khôi phục được.', buttons: ['Hủy', 'Xóa hẳn'], defaultId: 0, cancelId: 0 }); if (r.response === 1) for (const id of ids) svc.purge(id); },
@@ -85,7 +88,8 @@ const methods = {
   installPinned: () => install(PINNED),
   checkUpdate: async () => { found = await checkUpdate(app.getVersion()); push(); return found ? { version: found.version, size: found.size } : null; }, installUpdate, seenUpdate: () => { updated = null; push(); },
   checkEngine: async () => { latest = await svc.engines.latest(); return { version: latest.version, newer: compareVersions(latest.version, svc.defaultEngine() || '0.0.0.0') > 0 }; }, installLatest: () => { if (!latest) throw new Error('Hãy kiểm tra bản mới trước'); return install(latest); },
-  setApi: (on: boolean) => setApi(on), apiToken: () => token(), openData: () => shell.openPath(DATA),
+  setApi: (on: boolean) => setApi(on), setMcpScripts: async (on: boolean) => { svc.store.setSetting('mcpScripts', on ? '1' : ''); if (api) await setApi(true); else push(); },
+  mcpConfig: () => { if (!api) throw new Error('Hãy bật API trước'); clipboard.writeText(JSON.stringify({ mcpServers: { antidetect: { serverUrl: 'http://127.0.0.1:35111/mcp', headers: { Authorization: 'Bearer ' + token() } } } }, null, 2)); }, apiToken: () => token(), openData: () => shell.openPath(DATA),
   // Tự động hóa: kịch bản .mjs trong thư mục scripts, mỗi hồ sơ chạy trong một tiến trình riêng.
   autoGuide: () => { clipboard.writeText(GUIDE); }, autoSave: (name: string, code: string, overwrite: boolean) => auto.saveScript(name, code, overwrite),
   autoRun: (file: string, ids: string[], input: Record<string, string>, o: RunOptions) => { auto.run(file, ids, input, o); }, autoStop: () => auto.stop(),

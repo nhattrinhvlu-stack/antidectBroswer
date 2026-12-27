@@ -488,3 +488,11 @@ Test: `tests/unit.test.ts` (đọc bản phát hành, từ chối địa chỉ l
 
 Chưa thử: cập nhật trên một máy thứ hai qua mạng thật, và trường hợp phần mềm diệt virus chặn script.
 
+### MCP ngay trong app (bản 0.1.2, 27/12/2026)
+
+Bản mang đi không kèm `tools/mcp.mjs` và máy khác có thể không có Node, nên app tự phục vụ MCP qua HTTP ở `POST /mcp` trên cổng API (cùng token, cùng luật chặn trang web gọi vào). Lõi dùng chung nằm ở `tools/mcp-core.mjs`; `tools/mcp.mjs` chỉ còn là lớp stdio. Cài đặt có nút Sao chép cấu hình MCP và ô cho phép AI lưu, chạy kịch bản (mặc định tắt).
+
+Test: `tests/mcp.test.ts` (thiếu token 401, có Origin 403, GET 405, JSON hỏng 400, thông báo 202, gói nhiều lệnh, mở hồ sơ và đọc trang); `tests/ui.mjs` gọi `/mcp` của bản đóng gói. Thử thật với Antigravity CLI 1.6.4 qua mục cấu hình `serverUrl` + `headers`: liệt kê đúng 3 hồ sơ nháp; mở hồ sơ, vào trang, đọc trang, đóng hồ sơ đều chạy. Trang dùng để thử (example.com) không mở được vì chính máy thử không phân giải được tên miền đó lúc ấy (Node cũng báo EAI_FAIL); cùng hồ sơ mở Wikipedia và GitHub bình thường.
+
+Chưa thử: Claude Desktop, Codex và ChatGPT với đường HTTP này.
+

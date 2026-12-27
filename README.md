@@ -41,6 +41,8 @@ Tab **Tự động** chạy một file kịch bản `.mjs` trên nhiều hồ s�
 Kết quả từng lần chạy nằm ở `automation\<kịch bản>\<thời điểm>\`: `ket-qua.json`, `nhat-ky.txt` và các file kịch bản tự lưu. Hồ sơ đang mở bằng tay thì kịch bản không đụng vào. Kịch bản chạy với toàn quyền trên máy, nên chỉ chạy mã đã đọc qua.
 ### Để AI tự lưu, tự chạy thử, tự sửa (MCP)
 
+Cách nối nhanh nhất (từ bản 0.1.2), không cần Node hay file nào: trong app vào Cài đặt, bật API, bấm **Sao chép cấu hình MCP**, dán vào file cấu hình MCP của AI. App phục vụ MCP qua HTTP ở `http://127.0.0.1:35111/mcp` với cùng token của API. Với Antigravity, file là `.gemini/config/mcp_config.json` trong thư mục người dùng, mục có dạng `{ "serverUrl": "http://127.0.0.1:35111/mcp", "headers": { "Authorization": "Bearer <token>" } }` (đã thử với Antigravity CLI 1.6.4). Ô "Cho AI lưu và chạy kịch bản" trong Cài đặt thay cho biến `ANTIDETECT_SCRIPTS=1`. Đường stdio bên dưới vẫn dùng được khi chạy từ mã nguồn.
+
 Chạy `tools/mcp.mjs` với biến `ANTIDETECT_SCRIPTS=1` thì AI có thêm các lệnh `script_guide`, `script_list`, `script_read`, `script_save`, `script_test`, `script_status`, `script_stop`. AI xem trang thật bằng `page_read`, viết kịch bản, lưu thẳng vào tab Tự động, chạy thử trên một hồ sơ (`profile`) hoặc cùng lúc trên tối đa 4 hồ sơ (`profiles`, ví dụ một hồ sơ máy tính và một hồ sơ điện thoại), đọc nhật ký rồi sửa tới khi đúng; không cần chép dán. Mặc định tắt, vì bật lên nghĩa là cho AI đó chạy mã trên máy này. Cần app đang mở và đã bật API.
 API tương ứng: `GET /v1/scripts`, `GET /v1/scripts/guide`, `GET /v1/scripts/<file>`, `POST /v1/scripts` `{name, code, overwrite}`, `POST /v1/scripts/<file>/run` `{profiles, input, parallel, closeAfter}`, `GET /v1/run`, `POST /v1/stop-run`.
 

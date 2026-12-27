@@ -19,6 +19,11 @@ CHUYỂN HỒ SƠ TỪ MÁY KHÁC QUA
 - Ở máy cũ: chọn hồ sơ, bấm Sao lưu, đặt mật khẩu. Ở máy mới: Cài đặt, bấm Khôi phục từ file.
 - Sau đó chỉ mở hồ sơ ở MỘT máy. Mở cùng lúc ở hai máy dễ bị trang web nghi ngờ.
 
+NỐI AI (ANTIGRAVITY, CLAUDE, CODEX...) VÀO APP
+- Trong app: Cài đặt, bấm Bật API, rồi bấm Sao chép cấu hình MCP.
+- Antigravity: dán vào file .gemini\\config\\mcp_config.json trong thư mục người dùng, rồi mở lại Antigravity. Không cần cài thêm gì.
+- App phải đang mở thì AI mới nối được. Đoạn cấu hình có token, đừng gửi cho người khác.
+
 CẬP NHẬT
 - Trong app: Cài đặt, bấm Kiểm tra cập nhật, rồi Tải và cập nhật. App tự đóng, thay bản mới và mở lại. Hồ sơ trong data được giữ nguyên.
 - Cách tay: tắt app, giải nén bản mới đè lên thư mục cũ.
