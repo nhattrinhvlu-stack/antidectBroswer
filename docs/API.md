@@ -52,6 +52,7 @@ Hồ sơ đang đóng thì app mở ẩn trong chốc lát, không có mạng, r
 | `POST /proxies/{id}/check` | Kiểm tra, trả IP, quốc gia, múi giờ |
 | `GET /nord/countries` | Các nước NordVPN có máy chủ: `[{"id": 30, "code": "BR", "name": "Brazil"}]` |
 | `POST /profiles/{id}/nord` | Đổi IP NordVPN cho hồ sơ đang đóng: `{"country": "BR", "language": "en-US"}` (`language` không bắt buộc). Cần đã lưu đăng nhập NordVPN trong mục Proxy. Trả `{host, geo}` |
+| `POST /nord/assign` | Cho nhiều hồ sơ đang đóng, mỗi hồ sơ một máy chủ NordVPN riêng (IP không đổi giữa các lần mở): `{"ids": ["..."], "country": "US", "language": "en-US", "force": false}`. Hồ sơ đã có máy chủ riêng thì giữ nguyên trừ khi `force` là `true`. Trả `{"assigned": [{"id", "name", "host", "ip"}], "kept": 0, "failed": [{"name", "error"}]}`; `ip` rỗng nghĩa là sẽ biết ở lần mở đầu. |
 | `DELETE /proxies/{id}` | Xóa. Không xóa được khi còn hồ sơ dùng, kể cả trong thùng rác |
 
 ## Sao lưu

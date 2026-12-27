@@ -142,3 +142,25 @@ test('cập nhật app: script đổi file giữ nguyên data; file bị khóa h
   } finally { killIn(base); await wait(500); rmSync(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 400 }); }
 });
 
+test('NordVPN: mỗi hồ sơ một máy chủ riêng, không trùng máy chủ, không trùng IP, hồ sơ đã có thì giữ', async () => {
+  const { svc, dispose } = tempService([]), hostsOf = (n: number) => Array.from({ length: n }, (_, i) => ({ hostname: `us${100 + i}.nordvpn.com`, status: 'online' }));
+  let avail = hostsOf(12); const ipOf = (h: string) => { const n = Number(/us(\d+)/.exec(h)![1]); return n === 101 ? '9.9.9.100' /* máy chủ 101 ra cùng IP với 100 */ : n === 103 ? '' : `9.9.9.${n}`; }, probed: string[] = [];
+  const nord = createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify(q.url!.includes('/countries') ? [{ id: 228, code: 'US', name: 'United States' }, { id: 30, code: 'BR', name: 'Brazil' }] : q.url!.includes('country_id%5D=30') || q.url!.includes('country_id]=30') ? [] : avail)); }); await new Promise<void>((ok) => nord.listen(0, '127.0.0.1', ok));
+  try {
+    svc.nordApi = `http://127.0.0.1:${(nord.address() as any).port}`; svc.addNord('svcuser', 'svcpass'); svc.nordProbe = async (px) => { probed.push(px.host); assert.equal(px.port, 89); assert.equal(px.username, 'svcuser'); const ip = ipOf(px.host); if (!ip) throw new Error('máy chủ từ chối'); return { ip, country: 'US', timezone: 'America/New_York', ms: 5 }; };
+    const ps = svc.create({ name: 'N' }, 9), ids = ps.map((p) => p.id), r1 = await svc.nordAssign(ids, 'us', { language: 'en-US' });
+    assert.equal(r1.assigned.length, 9, JSON.stringify(r1.failed)); assert.equal(r1.kept, 0); const now = () => ids.map((i) => svc.store.proxies().find((x) => x.id === svc.store.profile(i).proxyId)!);
+    assert.equal(new Set(now().map((x) => x.host)).size, 9, 'mỗi hồ sơ một máy chủ'); assert.ok(now().every((x) => x.kind === 'https' && x.port === 89 && x.host.endsWith('.proxy.nordvpn.com'))); assert.equal(now().filter((x) => x.lastIp).length, 1, 'chỉ hồ sơ đầu được nối thử'); assert.ok(probed.length <= 6, 'gán hàng loạt không được ăn hết suất kết nối: ' + probed.length); assert.ok(ids.every((i) => svc.nordOwn(i) && svc.store.profile(i).language === 'en-US'));
+    const before = now().map((x) => x.host), r2 = await svc.nordAssign(ids, 'US'); assert.deepEqual([r2.assigned.length, r2.kept], [0, 9], 'đã có IP riêng thì giữ nguyên'); assert.deepEqual(now().map((x) => x.host), before);
+    // Hết máy chủ chưa dùng: báo rõ, không gán trùng
+    const more = svc.create({ name: 'Thêm' }, 4).map((p) => p.id), r3 = await svc.nordAssign(more, 'US'); assert.ok(r3.assigned.length <= 3 && r3.failed.length >= 1, JSON.stringify([r3.assigned.length, r3.failed.length])); assert.match(r3.failed.at(-1)!.error, /không còn máy chủ/);
+    const used = svc.store.proxies().filter((x) => x.host.endsWith('.proxy.nordvpn.com')); assert.equal(new Set(used.map((x) => x.host)).size, used.length); { const ips = used.map((x) => x.lastIp).filter(Boolean); assert.equal(new Set(ips).size, ips.length, 'không bao giờ hai hồ sơ chung IP đã biết'); }
+    // Đổi IP một hồ sơ: ra máy chủ khác, IP khác, proxy cũ được xóa
+    avail = hostsOf(40); const oldHost = now()[0]!.host, oldIp = now()[0]!.lastIp, sw = await svc.nordSwitch(ids[0]!, 'US'); assert.notEqual(sw.host, oldHost); assert.notEqual(sw.geo.ip, oldIp); assert.ok(!svc.store.proxies().some((x) => x.host === oldHost));
+    const f = await svc.nordAssign([ids[1]!], 'US', { force: true }); assert.equal(f.assigned.length, 1); assert.notEqual(f.assigned[0]!.host, before[1]);
+    await assert.rejects(svc.nordSwitch(ids[2]!, 'BR'), /không còn máy chủ proxy nào chưa dùng ở Brazil/); await assert.rejects(svc.nordAssign(ids, 'XX', { force: true }), /không có nước/); assert.ok(!JSON.stringify(svc.store.proxies()).includes('svcpass'));
+    // Hồ sơ dùng chung một proxy SOCKS của Nord thì chưa tính là có IP riêng
+    const [a, b] = svc.create({ name: 'Chung' }, 2), shared = svc.store.proxies().find((x) => x.host.endsWith('socks.nordhold.net'))!.id; svc.update(a!.id, { proxyId: shared }); svc.update(b!.id, { proxyId: shared }); assert.equal(svc.nordOwn(a!.id), false); assert.equal((await svc.nordAssign([a!.id, b!.id], 'US')).assigned.length, 2);
+  } finally { nord.close(); await dispose(); }
+});
+

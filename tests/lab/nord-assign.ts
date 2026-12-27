@@ -1,0 +1,9 @@
+// Thử thật: N hồ sơ nháp, mỗi hồ sơ một máy chủ Nord ở nước đã chọn; mở từng hồ sơ 2 lần xem IP có giữ nguyên và có trùng nhau không. node tests/lab/nord-assign.ts <file đăng nhập> [nước=US] [N=5]
+import { readFileSync } from 'node:fs'; import { GEO_URLS, parseProxy } from '../../src/core/proxy.ts'; import { attach, tempService } from '../helpers.ts';
+const [file, code = 'US', n = '5'] = process.argv.slice(2), login = parseProxy(readFileSync(file!, 'utf8').split(/\r?\n/).find((l) => l.trim())!.trim(), 'socks5') as any, t = tempService(GEO_URLS);
+try { t.svc.addNord(login.username, login.password); const ps = t.svc.create({ name: 'Nord' }, Number(n)), t0 = Date.now(), r = await t.svc.nordAssign(ps.map((p) => p.id), code, { language: 'en-US' });
+  console.log(`gán: ${r.assigned.length}/${ps.length} trong ${Math.round((Date.now() - t0) / 1000)} giây; lỗi: ${r.failed.map((f) => f.error).join(' | ') || 'không'}`); const seen: Record<string, string[]> = {};
+  for (let round = 0; round < 2; round++) for (const a of r.assigned) { const s = await t.svc.start(a.id, { automation: true }), { b, page } = await attach(s.wsEndpoint!); let ip = '?'; try { await page.goto('https://api.ipify.org/?format=json', { timeout: 30000 }); ip = JSON.parse(await page.innerText('body')).ip; } catch (e) { ip = 'LỖI ' + String((e as Error).message).split('\n')[0]!.slice(0, 50); } (seen[a.name] ??= a.ip ? [a.ip] : []).push(ip); if (round) console.log(' ', a.name, a.host.padEnd(28), seen[a.name]!.join(' | '), '| cảnh báo:', s.warnings.filter((w) => /IP/.test(w)).join(' ') || 'không'); await b.close(); await t.svc.stop(a.id); }
+  const rows = Object.values(seen); console.log(`IP giữ nguyên qua lúc gán và 2 lần mở: ${rows.filter((v) => new Set(v).size === 1).length}/${rows.length}; IP khác nhau giữa các hồ sơ: ${new Set(rows.map((v) => v[0])).size}/${rows.length}`);
+} finally { await t.dispose(); }
+process.exit(0);

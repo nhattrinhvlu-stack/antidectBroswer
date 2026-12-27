@@ -5,7 +5,7 @@ import { pickScreen } from './identity.ts';
 import { launch, dirInUse, stop, type Session } from './launcher.ts';
 import { GEO_URLS, NORD_HOSTS, isNord, lookupGeo, parseProxy, startRelay } from './proxy.ts';
 import { Store } from './store.ts';
-import type { Cookie, Geo, Profile, ProfileCreate, ProfileEdit, ProxyKind, Secrets } from './types.ts';
+import type { Cookie, Geo, Profile, ProfileCreate, ProfileEdit, ProxyInput, ProxyKind, Secrets } from './types.ts';
 import { decryptBackup, encryptBackup } from './backup.ts';
 
 export interface NordCountry { id: number; code: string; name: string }
@@ -89,26 +89,61 @@ export class Service {
     this.#nordCountries ??= (await this.#nordJson('/servers/countries')).filter((c) => typeof c.id === 'number' && /^[A-Z]{2}$/.test(c.code)).map((c) => ({ id: c.id, code: c.code, name: String(c.name) })).sort((a, b) => a.name.localeCompare(b.name));
     return this.#nordCountries;
   }
-  /** Gán cho hồ sơ một máy chủ proxy NordVPN khác ở nước đã chọn (proxy HTTPS cổng 89), chỉ nhận khi máy chủ đăng nhập được. */
+  /** Nord báo sai đăng nhập cả khi tài khoản đã đủ số kết nối cùng lúc; nói rõ để người dùng không đi đổi mật khẩu. */
+  #nordHint(proxyId: string, e: unknown): string { const x = this.store.proxies().find((q) => q.id === proxyId); return x && isNord(x.host) && /Sai tên đăng nhập/.test((e as Error).message) ? '. Nếu đăng nhập NordVPN vẫn đúng thì tài khoản đang đủ số kết nối cùng lúc (khoảng 10): đóng bớt hồ sơ NordVPN, chờ vài phút rồi mở lại.' : ''; }
+  /** Nối thử qua một máy chủ Nord và tra IP ra. Tách riêng để test thay được. */
+  nordProbe = async (px: ProxyInput): Promise<Geo> => { const relay = await startRelay(px); try { return await lookupGeo(relay.port, this.geoUrls); } finally { await relay.close(); } };
+  /** Hồ sơ đã có máy chủ Nord của riêng nó: proxy HTTPS của Nord mà không hồ sơ nào khác dùng chung. */
+  nordOwn(id: string): boolean { const p = this.store.profile(id), x = this.store.proxies().find((q) => q.id === p.proxyId); return !!x && x.host.endsWith('.proxy.nordvpn.com') && [...this.store.profiles(), ...this.store.profiles(true)].filter((o) => o.proxyId === x.id).length === 1; }
+  /**
+   * Gán cho hồ sơ một máy chủ proxy NordVPN của riêng nó ở nước đã chọn (proxy HTTPS cổng 89), chỉ nhận khi máy chủ đăng nhập được.
+   * Mỗi máy chủ Nord ra một IP cố định (đo 27/12/2026: 8/8 máy chủ giữ nguyên IP qua 3 lần nối, không máy chủ nào chung IP), nên
+   * hồ sơ giữ nguyên máy chủ thì giữ nguyên IP. Không lấy máy chủ đã có hồ sơ khác dùng, và không nhận IP trùng với hồ sơ khác.
+   */
   async nordSwitch(id: string, code: string, language?: string): Promise<{ host: string; geo: Geo }> {
     const p = this.store.profile(id); if (this.#state.has(id)) throw new Error('Hãy đóng hồ sơ trước khi đổi IP');
     const login = this.#nordLogin(); if (!login) throw new Error('Chưa lưu đăng nhập NordVPN. Vào mục Proxy và nhập vào khung NordVPN trước');
     const c = (await this.nordCountries()).find((x) => x.code === String(code).toUpperCase()); if (!c) throw new Error(`NordVPN không có nước ${code}`);
-    const old = this.store.proxies().find((x) => x.id === p.proxyId);
-    const hosts = (await this.#nordJson(`/servers/recommendations?filters[country_id]=${c.id}&filters[servers_technologies][identifier]=proxy_ssl&limit=20`)).filter((s) => s.status === 'online' && /^[a-z0-9-]+\.nordvpn\.com$/.test(s.hostname)).map((s) => (s.hostname as string).replace(/\.nordvpn\.com$/, '.proxy.nordvpn.com')).filter((h) => h !== old?.host);
-    if (!hosts.length) throw new Error(`NordVPN không có máy chủ proxy nào đang chạy ở ${c.name}`);
+    const all = this.store.proxies(), old = all.find((x) => x.id === p.proxyId), takenHosts = new Set(all.map((x) => x.host));
+    const takenIps = new Set([...all.filter((x) => x.id !== old?.id).map((x) => x.lastIp), ...[...this.store.profiles(), ...this.store.profiles(true)].filter((x) => x.id !== id).map((x) => x.lastIp), old?.lastIp ?? '', p.lastIp].filter(Boolean));
+    const hosts = (await this.#nordJson(`/servers/recommendations?filters[country_id]=${c.id}&filters[servers_technologies][identifier]=proxy_ssl&limit=100`)).filter((s) => s.status === 'online' && /^[a-z0-9-]+\.nordvpn\.com$/.test(s.hostname)).map((s) => (s.hostname as string).replace(/\.nordvpn\.com$/, '.proxy.nordvpn.com')).filter((h) => !takenHosts.has(h));
+    if (!hosts.length) throw new Error(`NordVPN không còn máy chủ proxy nào chưa dùng ở ${c.name}`);
     for (let i = hosts.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [hosts[i], hosts[j]] = [hosts[j]!, hosts[i]!]; }
-    let last: unknown;
-    for (const host of hosts.slice(0, 3)) {
-      const px = { kind: 'https' as const, host, port: 89, ...login }, relay = await startRelay(px);
+    let last: unknown = new Error('không có máy chủ nào dùng được');
+    for (const host of hosts.slice(0, 6)) {
+      const px = { kind: 'https' as const, host, port: 89, ...login };
       try {
-        const geo = await lookupGeo(relay.port, this.geoUrls), pid = this.store.addProxy(px); this.store.proxyChecked(pid, geo);
+        const geo = await this.nordProbe(px); if (takenIps.has(geo.ip)) { last = new Error(`máy chủ ${host} ra IP ${geo.ip} đã có hồ sơ khác dùng`); continue; }
+        const pid = this.store.addProxy(px); this.store.proxyChecked(pid, geo);
         this.update(id, { proxyId: pid, ...(language ? { language } : {}) });
         if (old && old.host.endsWith('.proxy.nordvpn.com')) try { this.store.deleteProxy(old.id); } catch { /* hồ sơ khác còn dùng */ }
         this.onChange(); return { host, geo };
-      } catch (e) { last = e; } finally { await relay.close(); }
+      } catch (e) { last = e; }
     }
-    throw new Error(`Không đổi được IP sang ${c.name}: ${(last as Error).message}`);
+    throw new Error(`Không đổi được IP sang ${c.name}: ${(last as Error).message}` + (/Sai tên đăng nhập/.test((last as Error).message) ? '. Nếu đăng nhập NordVPN vẫn đúng thì tài khoản đang đủ số kết nối cùng lúc (khoảng 10): đóng bớt hồ sơ NordVPN, chờ vài phút rồi thử lại.' : ''));
+  }
+  /**
+   * Cho nhiều hồ sơ, mỗi hồ sơ một máy chủ Nord riêng ở nước đã chọn. Hồ sơ đã có máy chủ riêng thì giữ nguyên (đổi IP của tài khoản đang đăng nhập là rủi ro), trừ khi force.
+   * Chỉ hồ sơ đầu được nối thử (xác nhận đăng nhập và nước). Các hồ sơ sau nhận máy chủ mà không nối thử: tài khoản Nord chỉ cho khoảng 10 kết nối
+   * cùng lúc và mỗi lần nối thử chiếm một suất trong vài phút (đo 27/12/2026), nên nối thử hết thì gán 10 hồ sơ xong là không mở được hồ sơ nào nữa.
+   * IP của các hồ sơ đó được tra ở lần mở đầu; trùng IP với hồ sơ khác thì lần mở đó cảnh báo.
+   */
+  async nordAssign(ids: string[], code: string, o: { language?: string; force?: boolean } = {}): Promise<{ assigned: { id: string; name: string; ip: string; host: string }[]; kept: number; failed: { name: string; error: string }[] }> {
+    const out = { assigned: [] as { id: string; name: string; ip: string; host: string }[], kept: 0, failed: [] as { name: string; error: string }[] }, todo: string[] = [];
+    for (const id of ids) { this.store.profile(id); if (!o.force && this.nordOwn(id)) out.kept++; else todo.push(id); }
+    if (!todo.length) return out;
+    const first = todo.shift()!, r = await this.nordSwitch(first, code, o.language); out.assigned.push({ id: first, name: this.store.profile(first).name, ip: r.geo.ip, host: r.host });
+    if (!todo.length) return out;
+    const login = this.#nordLogin()!, c = (await this.nordCountries()).find((x) => x.code === String(code).toUpperCase())!, taken = new Set(this.store.proxies().map((x) => x.host));
+    const hosts = (await this.#nordJson(`/servers/recommendations?filters[country_id]=${c.id}&filters[servers_technologies][identifier]=proxy_ssl&limit=100`)).filter((s) => s.status === 'online' && /^[a-z0-9-]+\.nordvpn\.com$/.test(s.hostname)).map((s) => (s.hostname as string).replace(/\.nordvpn\.com$/, '.proxy.nordvpn.com')).filter((h) => !taken.has(h));
+    for (let i = hosts.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [hosts[i], hosts[j]] = [hosts[j]!, hosts[i]!]; }
+    for (const id of todo) { const p = this.store.profile(id);
+      if (this.#state.has(id)) { out.failed.push({ name: p.name, error: 'Hồ sơ đang mở' }); continue; }
+      const host = hosts.pop(); if (!host) { out.failed.push({ name: p.name, error: `NordVPN không còn máy chủ proxy nào chưa dùng ở ${c.name}` }); continue; }
+      const old = this.store.proxies().find((x) => x.id === p.proxyId), pid = this.store.addProxy({ kind: 'https', host, port: 89, ...login });
+      this.update(id, { proxyId: pid, ...(o.language ? { language: o.language } : {}) }); if (old && old.host.endsWith('.proxy.nordvpn.com')) try { this.store.deleteProxy(old.id); } catch { /* hồ sơ khác còn dùng */ }
+      out.assigned.push({ id, name: p.name, ip: '', host }); }
+    this.onChange(); return out;
   }
   async checkProxy(id: string): Promise<Geo> {
     const relay = await startRelay(this.store.proxyWithSecret(id));
@@ -133,8 +168,9 @@ export class Service {
       if (p.screen && !p.phone) { const sc = pickScreen(p.seed, p.screen, this.store.display); if (sc !== p.screen) { if (p.screen !== 'auto') warnings.push(`Màn hình máy này nhỏ hơn màn hình hồ sơ đã khai (${p.screen.replace(',', 'x')}), nên hồ sơ đổi sang ${sc.replace(',', 'x')}.`); this.store.setScreen(id, sc); p.screen = sc; } }
       if (p.proxyId) {
         relay = await startRelay(this.store.proxyWithSecret(p.proxyId));
-        try { geo = await lookupGeo(relay.port, this.geoUrls); this.store.proxyChecked(p.proxyId, geo); }
-        catch (e) { this.store.proxyChecked(p.proxyId, null, (e as Error).message); throw new Error('Proxy không dùng được nên hồ sơ không được mở: ' + (e as Error).message); }
+        const before = this.store.proxies().find((x) => x.id === p.proxyId)?.lastIp ?? '';
+        try { geo = await lookupGeo(relay.port, this.geoUrls); this.store.proxyChecked(p.proxyId, geo); if (before && before !== geo.ip) warnings.push(`IP của proxy này đã đổi từ ${before} sang ${geo.ip} so với lần trước. Trang web sẽ thấy tài khoản đăng nhập từ IP mới.`); }
+        catch (e) { this.store.proxyChecked(p.proxyId, null, (e as Error).message); throw new Error('Proxy không dùng được nên hồ sơ không được mở: ' + (e as Error).message + this.#nordHint(p.proxyId, e)); }
       } else { geo = await this.#directGeo(); warnings.push('Hồ sơ không có proxy, trang web sẽ thấy IP thật của bạn.'); if (p.phone) warnings.push('Hồ sơ điện thoại nên đi qua proxy: không có proxy, tầng mạng của Windows lộ ra là máy tính.'); if (!geo && p.timezone === 'auto') warnings.push('Không tra được IP nên dùng múi giờ của máy.'); }
       if (geo) {
         const same = this.store.profiles().filter((x) => x.id !== id && x.lastIp === geo.ip); if (same.length) warnings.push(`IP ${geo.ip} trùng với ${same.length} hồ sơ khác.`);

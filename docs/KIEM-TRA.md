@@ -496,3 +496,19 @@ Test: `tests/mcp.test.ts` (thiếu token 401, có Origin 403, GET 405, JSON hỏ
 
 Chưa thử: Claude Desktop, Codex và ChatGPT với đường HTTP này.
 
+### NordVPN: mỗi hồ sơ một máy chủ riêng, IP giữ nguyên (bản 0.1.3, 27/12/2026)
+
+Đo trên tài khoản Nord thật (`tests/lab/nord-stable.ts`, `nord-limit.ts`, `nord-assign.ts`):
+
+- Mỗi máy chủ proxy HTTPS của Nord (cổng 89) ra một IP cố định: 8/8 máy chủ ở Mỹ giữ nguyên IP qua 3 lần nối cách nhau 20 giây, và không có hai máy chủ nào chung IP. Một máy chủ dùng lại sau khoảng 10 phút vẫn ra đúng IP cũ. IP ra khác với trường `station` mà API của Nord công bố (0/8 trùng), nên không đoán trước được IP từ API. Chưa đo qua nhiều ngày.
+- Tài khoản bị giới hạn khoảng 10 máy chủ khác nhau trong cùng một khoảng thời gian. Chạm giới hạn thì Nord từ chối đăng nhập ở mọi máy chủ mới (lỗi y như sai mật khẩu); trong lượt đo, khoảng 2 phút sau mới nhận lại.
+- API gợi ý của Nord trả tối đa 100 máy chủ một nước, lượt đo toàn ở một thành phố (Seattle) và cùng một dải địa chỉ.
+
+Theo đó app làm như sau:
+
+- `nordSwitch` không lấy máy chủ đã có hồ sơ khác dùng và không nhận IP đã có hồ sơ khác dùng.
+- Nút "IP NordVPN riêng" cho các hồ sơ đã chọn (`nordAssign`, API `POST /v1/nord/assign`): chỉ hồ sơ đầu được nối thử, các hồ sơ sau nhận máy chủ mà không nối thử để không ăn hết 10 suất. Hồ sơ đã có máy chủ riêng thì giữ nguyên, trừ khi chọn đổi cả.
+- Mở hồ sơ mà IP của proxy khác lần trước thì cảnh báo. Nord từ chối đăng nhập thì lời báo lỗi nhắc tới giới hạn kết nối.
+
+Chạy thật: 6 hồ sơ nháp gán trong 2 giây; 6/6 giữ nguyên IP qua hai lần mở, 6/6 IP khác nhau. Test: `tests/unit.test.ts` (máy chủ Nord giả), `tests/ui.mjs`.
+

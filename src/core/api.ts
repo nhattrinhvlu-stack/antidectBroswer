@@ -66,6 +66,7 @@ export async function startApi(svc: Service, port: number, token: string, x?: { 
         case 'POST profiles/:id/clone': return send(201, view(svc.clone(id!)));
         case 'POST profiles/:id/start': return send(200, await svc.start(id!, { automation: true }));
         case 'GET nord/countries': return send(200, await svc.nordCountries());
+        case 'POST nord/assign': known(body, ['ids', 'country', 'language', 'force']); if (!Array.isArray(body.ids) || !body.ids.length || body.ids.some((i: unknown) => typeof i !== 'string')) throw new Error('ids phải là danh sách id hồ sơ'); if (typeof body.country !== 'string') throw new Error('country phải là mã nước 2 chữ, ví dụ US'); return send(200, await svc.nordAssign(body.ids, body.country, { language: typeof body.language === 'string' ? body.language : undefined, force: body.force === true }));
         case 'POST profiles/:id/nord': known(body, ['country', 'language']); if (typeof body.country !== 'string') throw new Error('country phải là mã nước 2 chữ, ví dụ BR'); if (body.language !== undefined && typeof body.language !== 'string') throw new Error('language phải là chuỗi'); return send(200, await svc.nordSwitch(id!, body.country, body.language));
         case 'POST profiles/:id/stop': svc.store.profile(id!); await svc.stop(id!); return send(200, { ok: true });
         case 'GET profiles/:id/cookies': return send(200, await svc.exportCookies(id!));
