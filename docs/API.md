@@ -53,6 +53,7 @@ Hồ sơ đang đóng thì app mở ẩn trong chốc lát, không có mạng, r
 | `GET /nord/countries` | Các nước NordVPN có máy chủ: `[{"id": 30, "code": "BR", "name": "Brazil"}]` |
 | `POST /profiles/{id}/nord` | Đổi IP NordVPN cho hồ sơ đang đóng: `{"country": "BR", "language": "en-US"}` (`language` không bắt buộc). Cần đã lưu đăng nhập NordVPN trong mục Proxy. Trả `{host, geo}` |
 | `POST /nord/assign` | Cho nhiều hồ sơ đang đóng, mỗi hồ sơ một máy chủ NordVPN riêng (IP không đổi giữa các lần mở): `{"ids": ["..."], "country": "US", "language": "en-US", "force": false}`. Hồ sơ đã có máy chủ riêng thì giữ nguyên trừ khi `force` là `true`. Trả `{"assigned": [{"id", "name", "host", "ip"}], "kept": 0, "failed": [{"name", "error"}]}`; `ip` rỗng nghĩa là sẽ biết ở lần mở đầu. |
+| `POST /profiles/{id}/kiot` | KiotProxy cho hồ sơ đang đóng. Gắn key: `{"key": "K...", "region": "nam"}` (`region` là `bac`, `trung`, `nam` hoặc bỏ trống; mỗi key chỉ gắn cho một hồ sơ). Đổi IP: gửi `{}` hoặc `{"region": "bac"}`; KiotProxy chỉ cho đổi sau một khoảng chờ tùy gói. Trả về `{"geo": {"ip": "..."}, "info": {"place": "Viettel · Hà Nội", "expiresAt": 0, "nextChangeAt": 0}}` |
 | `DELETE /proxies/{id}` | Xóa. Không xóa được khi còn hồ sơ dùng, kể cả trong thùng rác |
 
 ## Sao lưu

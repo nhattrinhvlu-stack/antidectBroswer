@@ -23,3 +23,18 @@ for (const kind of ['http', 'socks5'] as const) test(`proxy ${kind} có mật kh
   } finally { await px.close(); web.close(); await t.dispose(); }
 });
 test('sai mật khẩu proxy thì không mở', async () => { const web = await site(), px = await httpProxy(web.port), t = tempService(['http://geo.test/geo']); try { const [id] = t.svc.importProxies(`127.0.0.1:${px.port}:u:sai`).ids, p = t.svc.create({ proxyId: id })[0]!; await assert.rejects(t.svc.start(p.id), /Proxy không dùng được/); assert.equal(web.hits.length, 0); } finally { await px.close(); web.close(); await t.dispose(); } });
+
+test('KiotProxy: hồ sơ đang mở, IP sắp hết hạn thì app tự lấy proxy mới và trang đi qua proxy mới', async () => {
+  const { createServer } = await import('node:http'), web = await site(), a = await socksProxy(web.port), b2 = await socksProxy(web.port), t = tempService(['http://geo.test/geo']), calls: string[] = [];
+  const data = (px: { port: number }, life: number) => ({ host: '127.0.0.1', socks5Port: px.port, proxyUser: 'su', proxyPass: 'sp', realIpAddress: '127.0.0.1', expirationAt: Date.now() + life, nextRequestAt: Date.now() });
+  const first = data(a, 70_000), api = createServer((q, r) => { const which = new URL(q.url!, 'http://x').pathname.split('/').pop()!; calls.push(which); r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ success: true, data: which === 'new' ? data(b2, 1800_000) : first })); }); await new Promise<void>((ok) => api.listen(0, '127.0.0.1', ok));
+  try {
+    t.svc.kiotApi = `http://127.0.0.1:${(api.address() as any).port}`; await t.svc.createKiot({ name: 'K' }, 'Kgoodkey0123456789abcdef'); const p = t.svc.store.profiles()[0]!;
+    const r = await t.svc.start(p.id, { automation: true }); assert.deepEqual(calls, ['current'], 'IP còn sống thì lúc mở không hỏi lại API'); assert.ok(r.warnings.some((w) => /KiotProxy/.test(w)));
+    const { b, page } = await attach(r.wsEndpoint!); await page.goto('http://only-proxy.test/probe'); assert.equal(await page.title(), 'ok'); assert.ok(a.seen.includes('only-proxy.test')); assert.ok(!b2.seen.includes('only-proxy.test'));
+    for (let i = 0; i < 70 && !calls.includes('new'); i++) await new Promise((ok) => setTimeout(ok, 1000)); assert.ok(calls.includes('new'), 'trước lúc hết hạn app phải xin proxy mới'); await new Promise((ok) => setTimeout(ok, 1500));
+    const before = a.seen.length; await page.goto('http://only-proxy.test/probe?2'); assert.equal(await page.title(), 'ok'); assert.ok(b2.seen.includes('only-proxy.test'), 'trang phải đi qua proxy mới'); assert.equal(a.seen.length, before, 'không còn gì đi qua proxy cũ');
+    assert.equal(t.svc.store.proxyWithSecret(t.svc.store.profile(p.id).proxyId!).port, b2.port, 'proxy lưu lại phải là proxy mới');
+    await b.close(); await t.svc.stop(p.id);
+  } finally { api.close(); await t.dispose(); await a.close(); await b2.close(); web.close(); }
+});

@@ -34,7 +34,7 @@ export const proxyUrl = (p: ProxyInput) => `${p.kind === 'socks5' ? 'socks5h' : 
 /** Máy chủ SOCKS5 của NordVPN. Chỉ dùng tên có thành phố: tên chung (us, nl, se) đổi IP giữa các lần kết nối. */
 export const NORD_HOSTS = ['new-york.us', 'los-angeles.us', 'chicago.us', 'dallas.us', 'atlanta.us', 'phoenix.us', 'amsterdam.nl', 'stockholm.se'].map((c) => `${c}.socks.nordhold.net`);
 export const isNord = (host: string) => /\.nord(hold\.net|vpn\.com)$/.test(host);
-export interface Relay { port: number; close(): Promise<void> }
+export interface Relay { port: number; close(): Promise<void>; /** Đổi proxy phía sau khi relay đang chạy (proxy xoay). Kết nối mới đi qua proxy mới. */ swap?(p: ProxyInput): void }
 /** Relay chỉ nghe trên máy này. Chromium không nhận mật khẩu proxy, nên relay đăng nhập thay. Proxy hỏng thì kết nối lỗi, không đi thẳng. */
 export async function startRelay(p: ProxyInput): Promise<Relay> {
   // Proxy HTTPS: proxy-chain không nói TLS với proxy, nên một cầu nối trên máy này bọc TLS (có kiểm tra chứng chỉ) rồi relay đi qua nó như proxy HTTP.
@@ -43,11 +43,11 @@ export async function startRelay(p: ProxyInput): Promise<Relay> {
     bridge = net.createServer((c) => { const u = tls.connect({ host: p.host, port: p.port, servername: p.host }); socks.add(c); socks.add(u); const end = () => { c.destroy(); u.destroy(); socks.delete(c); socks.delete(u); }; c.on('error', end); u.on('error', end); c.on('close', end); u.on('close', end); c.pipe(u); u.pipe(c); });
     await new Promise<void>((ok, bad) => { bridge!.once('error', bad); bridge!.listen(0, '127.0.0.1', ok); });
   }
-  const upstreamProxyUrl = bridge ? proxyUrl({ ...p, kind: 'http', host: '127.0.0.1', port: (bridge.address() as net.AddressInfo).port }) : proxyUrl(p);
+  let upstreamProxyUrl = bridge ? proxyUrl({ ...p, kind: 'http', host: '127.0.0.1', port: (bridge.address() as net.AddressInfo).port }) : proxyUrl(p);
   const server = new Server({ port: 0, host: '127.0.0.1', verbose: false, prepareRequestFunction: () => ({ upstreamProxyUrl }) });
   server.on('requestFailed', () => {});
   await server.listen();
-  return { port: server.port, close: async () => { await server.close(true); for (const x of socks) x.destroy(); await new Promise<void>((ok) => (bridge ? bridge.close(() => ok()) : ok())); } };
+  return { port: server.port, swap: (q) => { if (bridge || q.kind === 'https') throw new Error('Không đổi được proxy HTTPS khi đang chạy'); upstreamProxyUrl = proxyUrl(q); server.closeConnections(); /* ngắt kết nối đang mở: trình duyệt giữ đường hầm cũ rất lâu, không ngắt thì trang vẫn thấy IP cũ (đo 28/12/2026: 36 phút) */ }, close: async () => { await server.close(true); for (const x of socks) x.destroy(); await new Promise<void>((ok) => (bridge ? bridge.close(() => ok()) : ok())); } };
 }
 
 function getVia(url: string, relayPort: number | null, timeout: number): Promise<string> {

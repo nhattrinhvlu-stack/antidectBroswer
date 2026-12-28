@@ -94,6 +94,9 @@ export class Store {
     this.db.prepare('INSERT INTO proxies(id,name,kind,host,port,username,secret) VALUES(?,?,?,?,?,?,?)').run(id, p.name || `${p.host}:${p.port}`, p.kind, p.host, p.port, p.username, secret);
     return id;
   }
+  /** Thay địa chỉ và đăng nhập của một proxy đã có (proxy xoay: mỗi lần lấy IP mới là một địa chỉ mới). */
+  setProxy(id: string, p: ProxyInput) { this.db.prepare('UPDATE proxies SET kind=?,host=?,port=?,username=?,secret=? WHERE id=?').run(p.kind, p.host, p.port, p.username, p.password ? this.secrets.seal(p.password) : '', id); }
+  delSetting(key: string) { this.db.prepare('DELETE FROM settings WHERE key=?').run(key); }
   proxyChecked(id: string, geo: Geo | null, error = '') {
     if (geo) this.db.prepare("UPDATE proxies SET lastIp=?,lastCountry=?,lastTimezone=?,lastMs=?,lastError='',checkedAt=? WHERE id=?").run(geo.ip, geo.country, geo.timezone, geo.ms, Date.now(), id);
     else this.db.prepare('UPDATE proxies SET lastError=?,checkedAt=? WHERE id=?').run(error, Date.now(), id);
@@ -101,7 +104,7 @@ export class Store {
   deleteProxy(id: string) {
     const n = (this.db.prepare('SELECT count(*) n FROM profiles WHERE proxyId=?').get(id) as Row).n;
     if (n) throw new Error(`Proxy đang được ${n} hồ sơ dùng (kể cả trong thùng rác)`);
-    this.db.prepare('DELETE FROM proxies WHERE id=?').run(id);
+    this.db.prepare('DELETE FROM proxies WHERE id=?').run(id); this.delSetting('kiot:' + id);
   }
   tx(fn: () => void) { this.db.exec('BEGIN'); try { fn(); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; } }
 }

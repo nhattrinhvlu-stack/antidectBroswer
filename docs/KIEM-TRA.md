@@ -541,3 +541,30 @@ Mỗi kiểu đo một lượt. Lượt kiểu cũ chạy bằng script bị ant
 
 Trong app: Cài đặt, "WebRTC khi hồ sơ dùng proxy", ô "Khai IP của proxy qua WebRTC (kiểu cũ)", mặc định tắt (`rtcMode`). Test: `tests/unit.test.ts`, `tests/e2e-proxy.test.ts` (http: kiểu cũ, socks5: mặc định), `tests/ui.mjs` (17 bước).
 
+
+## KiotProxy: proxy xoay dân cư Việt Nam, mỗi hồ sơ một key (bản 0.1.6, 28/12/2026)
+
+Cách dùng: lúc tạo hoặc sửa hồ sơ, ở ô Proxy chọn KiotProxy, dán key, chọn miền (hoặc để KiotProxy tự chọn). Mỗi key chỉ gắn cho một hồ sơ, vì một key chỉ có một IP tại một thời điểm. Key lưu mã hóa. Menu của hồ sơ có "Đổi IP KiotProxy", dùng được cả khi hồ sơ đang mở. API: `POST /profiles/{id}/kiot`.
+
+Đo trên key thật (gói IP Viettel TP.HCM, mỗi IP 30 phút, đổi IP cách nhau tối thiểu 2 phút):
+
+- Theo dõi một proxy mỗi phút qua lúc hết hạn mà không xin IP mới: đủ 30 phút thì API báo key không còn proxy và cổng cũ từ chối kết nối, không tự gia hạn. Vì vậy khi hồ sơ đang mở, app xin IP mới trước lúc hết hạn 20 giây rồi chuyển relay sang proxy mới; trang web sẽ thấy IP đổi.
+- KiotProxy chặn key gọi API dồn dập (ba lần hỏi trong khoảng 20 giây là bị từ chối). App lưu giờ hết hạn và dùng lại IP còn sống, không hỏi lại mỗi lần mở.
+- Tạo hồ sơ bằng key, mở hai lần: cùng một IP, khớp IP lúc tạo, múi giờ Asia/Ho_Chi_Minh. Key trùng và key sai bị từ chối, không để lại hồ sơ.
+- Đổi IP khi chưa đủ 2 phút: KiotProxy báo còn bao nhiêu giây, IP giữ nguyên, app hiện đúng lời đó.
+
+Sáu trang kiểm tra qua IP KiotProxy, một lượt, hồ sơ nháp máy tính (so với NordVPN ở mục trên):
+
+| Trang | KiotProxy | NordVPN |
+|---|---|---|
+| Pixelscan | consistent, "No proxy detected", không che giấu, không tự động | inconsistent vì "Proxy detected" |
+| Fingerprint.com | suspect 7; bot không; proxy không; vẫn ghi VPN "OS mismatch" | suspect 11 |
+| BrowserScan | 100% | 100% |
+| IPhey | Trustworthy | Trustworthy |
+| fv.pro | Fraud 2%, No proxy | Fraud 2%, No proxy |
+
+"OS mismatch" còn lại là do máy chủ proxy chạy Linux trong khi hồ sơ khai Windows; app không sửa được. Chưa đo anti.bot qua KiotProxy. Gói này cho phép UDP qua SOCKS5 nhưng app chưa dùng: WebRTC vẫn ở kiểu không khai IP.
+
+Giới hạn: chỉ có IP Việt Nam; IP đổi sau mỗi 30 phút nên không hợp với tài khoản cần một IP cố định lâu dài; file sao lưu hồ sơ không mang theo key, nhập ở máy khác phải dán lại key.
+
+Đổi IP khi hồ sơ đang mở (cùng ngày): lần chạy dài 36 phút đầu tiên cho thấy app đã xin IP mới đúng giờ nhưng trang vẫn thấy IP cũ suốt 36 phút, vì trình duyệt giữ nguyên đường hầm đã mở qua proxy cũ. Đã sửa: khi đổi proxy, relay ngắt mọi kết nối đang mở. Đo lại bằng key thật: bấm đổi IP lúc hồ sơ đang mở, cùng cửa sổ đó thấy IP mới (Viettel TP.HCM sang Viettel Đồng Nai), khớp IP mà KiotProxy báo. Việc tự lấy IP mới trước lúc hết hạn có test tự động (`tests/e2e-proxy.test.ts`) với hai proxy giả; chưa đo lại trọn 30 phút bằng key thật sau khi sửa.

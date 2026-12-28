@@ -172,3 +172,33 @@ test('NordVPN: mỗi hồ sơ một máy chủ riêng, không trùng máy chủ,
   } finally { nord.close(); await dispose(); }
 });
 
+
+test('KiotProxy: mỗi hồ sơ một key, giữ IP còn sống, không gọi API dồn dập, đổi IP, key trùng và key sai bị từ chối', async () => {
+  const { svc, dispose } = tempService([]), calls: string[] = []; let n = 0, cur: any = null, life = 1800_000;
+  const mk = () => ({ host: `10.0.0.${++n}`, socks5Port: 30000 + n, httpPort: 30000 + n, proxyUser: 'u' + n, proxyPass: 'p' + n, realIpAddress: `10.0.0.${n}`, ispName: 'Viettel', locationName: 'Hà Nội', expirationAt: Date.now() + life, nextRequestAt: Date.now() + 120_000 });
+  const kiot = createServer((q, r) => { const u = new URL(q.url!, 'http://x'), key = u.searchParams.get('key'), which = u.pathname.split('/').pop()!; calls.push(`${which}:${u.searchParams.get('region') ?? ''}:${u.searchParams.get('authMode')}`); r.setHeader('content-type', 'application/json');
+    if (key !== 'Kgoodkey0123456789abcdef') return r.end(JSON.stringify({ success: false, code: 40001000, message: `Không tìm thấy key ${key}`, error: 'KEY_NOT_FOUND' }));
+    if (which === 'new') cur = mk(); r.end(JSON.stringify(cur ? { success: true, data: cur } : { success: false, code: 40001050, message: 'x', error: 'PROXY_NOT_FOUND_BY_KEY' })); }); await new Promise<void>((ok) => kiot.listen(0, '127.0.0.1', ok));
+  try {
+    svc.kiotApi = `http://127.0.0.1:${(kiot.address() as any).port}`; svc.nordProbe = async (px) => ({ ip: px.host, country: 'VN', timezone: 'Asia/Ho_Chi_Minh', ms: 5 });
+    await assert.rejects(svc.createKiot({ name: 'X' }, 'ngắn'), /không đúng dạng/); await assert.rejects(svc.createKiot({ name: 'X' }, 'Kbadkey00123456789abcdef'), /KiotProxy báo: Không tìm thấy key key này/); assert.equal(svc.store.profiles().length, 0, 'key hỏng thì không để lại hồ sơ');
+    calls.length = 0; const r = await svc.createKiot({ name: 'K' }, ' Kgoodkey0123456789abcdef ', 'bac'), p = svc.store.profiles()[0]!, px = () => svc.store.proxyWithSecret(svc.store.profile(p.id).proxyId!);
+    assert.equal(r.ip, '10.0.0.1'); assert.deepEqual(calls, ['current::password', 'new:bac:password'], 'chưa có proxy thì xin mới, kèm miền'); assert.deepEqual([px().kind, px().host, px().port, px().username, px().password], ['socks5', '10.0.0.1', 30001, 'u1', 'p1']);
+    assert.ok(svc.kiotOwn(p.id)); assert.deepEqual(svc.kiotMap(), { [p.proxyId ?? svc.store.profile(p.id).proxyId!]: 'bac' }); assert.ok(!svc.store.setting('kiot:' + px().id).includes('Kgoodkey'), 'key phải được mã hóa khi lưu');
+    await assert.rejects(svc.createKiot({ name: 'Trùng' }, 'Kgoodkey0123456789abcdef'), /đang gắn với hồ sơ "K"/); assert.equal(svc.store.profiles().length, 1);
+    calls.length = 0; assert.equal((await svc.updateKiot(p.id, { notes: 'n' }, '', 'nam')).ip, ''); assert.deepEqual(calls, [], 'sửa không dán key thì không gọi API'); assert.equal(Object.values(svc.kiotMap())[0], 'nam'); assert.equal(svc.store.profile(p.id).notes, 'n');
+    const sw = await svc.kiotSwitch(p.id); assert.equal(sw.geo.ip, '10.0.0.2'); assert.deepEqual(calls, ['new:nam:password']); assert.equal(px().host, '10.0.0.2'); assert.equal(px().password, 'p2'); assert.equal(sw.info.place, 'Viettel · Hà Nội');
+    await assert.rejects(svc.kiotSwitch(svc.create({ name: 'Thường' })[0]!.id), /không dùng KiotProxy/); await assert.rejects(svc.kiotSwitch(p.id, 'tay'), /Miền/);
+    const pid = px().id; svc.update(p.id, { proxyId: null }); svc.store.deleteProxy(pid); assert.equal(svc.store.setting('kiot:' + pid), '', 'xóa proxy thì xóa luôn key đã lưu');
+  } finally { kiot.close(); dispose(); }
+});
+
+test('relay: đổi proxy phía sau khi đang chạy, kết nối mới đi qua proxy mới', async () => {
+  const { Server } = await import('proxy-chain'), http = await import('node:http'), hit = [0, 0];
+  const ups = await Promise.all([0, 1].map(async (i) => { const s = new Server({ port: 0, host: '127.0.0.1', prepareRequestFunction: () => { hit[i]!++; return {}; } }); await s.listen(); return s; }));
+  const web = http.createServer((_q, r) => r.end('ok')); await new Promise<void>((ok) => web.listen(0, '127.0.0.1', ok));
+  const { startRelay } = await import('../src/core/proxy.ts'), px = (i: number) => ({ kind: 'http' as const, host: '127.0.0.1', port: ups[i]!.port, username: '', password: '' }), relay = await startRelay(px(0));
+  const get = () => new Promise<string>((ok, bad) => http.get({ host: '127.0.0.1', port: relay.port, path: `http://127.0.0.1:${(web.address() as any).port}/`, agent: false }, (r) => { let b = ''; r.on('data', (d) => (b += d)); r.on('end', () => ok(b)); }).on('error', bad));
+  try { assert.equal(await get(), 'ok'); assert.deepEqual(hit, [1, 0]); relay.swap!(px(1)); assert.equal(await get(), 'ok'); assert.deepEqual(hit, [1, 1]); assert.throws(() => relay.swap!({ ...px(1), kind: 'https' }), /HTTPS/); }
+  finally { await relay.close(); await Promise.all(ups.map((s) => s.close(true))); web.close(); }
+});

@@ -1,0 +1,18 @@
+// Thử thật KiotProxy: tạo hồ sơ bằng key (như form Tạo hồ sơ), mở 2 lần xem IP; key trùng phải bị từ chối; thêm "doi" để thử Đổi IP. node tests/lab/kiot.ts <file key> [doi]
+import { readFileSync } from 'node:fs'; import { GEO_URLS } from '../../src/core/proxy.ts'; import { attach, tempService } from '../helpers.ts';
+const [file, mode = ''] = process.argv.slice(2), key = readFileSync(file!, 'utf8').trim(), t = tempService(GEO_URLS), m = (s: string) => String(s).replace(/\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.(\d{1,3})\b/g, '$1.$2.x.$3').replaceAll(key, 'KEY');
+const ipOf = async (id: string) => { const s = await t.svc.start(id, { automation: true }), { b, page } = await attach(s.wsEndpoint!); let ip = '?'; try { await page.goto('https://api.ipify.org/?format=json', { timeout: 30000 }); ip = JSON.parse(await page.innerText('body')).ip; } catch (e) { ip = 'LỖI ' + String((e as Error).message).split('\n')[0]!.slice(0, 50); } await b.close(); await t.svc.stop(id); return { ip, geo: s.geo, warnings: s.warnings }; };
+try {
+  const r = await t.svc.createKiot({ name: 'Kiot' }, key, ''), p = t.svc.store.profiles()[0]!, x = t.svc.store.proxies()[0]!; console.log(`tạo: IP ${m(r.ip)}; proxy lưu: ${x.kind} ${m(x.host)}:${x.port} ${x.lastCountry} ${x.lastTimezone}; kiotOwn=${t.svc.kiotOwn(p.id)}; miền=${JSON.stringify(Object.values(t.svc.kiotMap()))}`);
+  const a = await ipOf(p.id), b = await ipOf(p.id); console.log(`mở 2 lần: ${m(a.ip)} | ${m(b.ip)}; giống nhau: ${a.ip === b.ip}; khớp IP lúc tạo: ${a.ip === r.ip}; múi giờ ${a.geo?.timezone} ${a.geo?.country}`); console.log('cảnh báo:', m(a.warnings.join(' / ')));
+  try { await t.svc.createKiot({ name: 'Trùng' }, key, ''); console.log('KEY TRÙNG KHÔNG BỊ CHẶN'); } catch (e) { console.log('key trùng:', m((e as Error).message).slice(0, 90), '| số hồ sơ còn:', t.svc.store.profiles().length); }
+  try { await t.svc.createKiot({ name: 'Sai' }, 'K' + '0'.repeat(32), ''); console.log('KEY SAI KHÔNG BỊ CHẶN'); } catch (e) { console.log('key sai:', m((e as Error).message).slice(0, 110), '| số hồ sơ còn:', t.svc.store.profiles().length); }
+  const u = await t.svc.updateKiot(p.id, { notes: 'x' }, '', 'nam'); console.log('sửa không dán key:', u.ip || 'giữ IP', '| miền', JSON.stringify(Object.values(t.svc.kiotMap())));
+  if (mode === 'doi' || mode === 'lau') { // đổi IP ngay khi hồ sơ đang mở: cùng một cửa sổ phải thấy IP mới
+    const st = await t.svc.start(p.id, { automation: true }), { b: br, page } = await attach(st.wsEndpoint!), now = async () => { try { await page.goto('https://api.ipify.org/?format=json&t=' + Date.now(), { timeout: 30000 }); return JSON.parse(await page.innerText('body')).ip as string; } catch (e) { return 'LỖI ' + String((e as Error).message).split('\n')[0]!.slice(0, 50); } };
+    const i1 = await now(); try { const sw = await t.svc.kiotSwitch(p.id); await new Promise((ok) => setTimeout(ok, 2000)); const i2 = await now(); console.log(`đổi IP khi đang mở: ${m(i1)} -> ${m(i2)} (${sw.info.place}); đổi thật: ${i1 !== i2 && !i2.startsWith('LỖI')}; khớp API: ${i2 === sw.geo.ip}`); } catch (e) { console.log('đổi IP lỗi:', m((e as Error).message)); }
+    try { await t.svc.kiotSwitch(p.id); console.log('đổi lần 2 ngay: ĐƯỢC'); } catch (e) { console.log('đổi lần 2 ngay:', m((e as Error).message).slice(0, 160)); }
+    if (mode === 'lau') { const mins = Number(process.argv[4] ?? 34); for (let k = 0; k < mins; k += 3) { await new Promise((ok) => setTimeout(ok, 180_000)); console.log(new Date().toISOString().slice(11, 19), 'IP đang thấy:', m(await now())); } }
+    await br.close(); await t.svc.stop(p.id); }
+} finally { await t.dispose(); }
+process.exit(0);
