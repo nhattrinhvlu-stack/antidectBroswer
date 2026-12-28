@@ -512,3 +512,12 @@ Theo đó app làm như sau:
 
 Chạy thật: 6 hồ sơ nháp gán trong 2 giây; 6/6 giữ nguyên IP qua hai lần mở, 6/6 IP khác nhau. Test: `tests/unit.test.ts` (máy chủ Nord giả), `tests/ui.mjs`.
 
+### NordVPN chọn ngay trong form hồ sơ (bản 0.1.4, 28/12/2026)
+
+- Khung NordVPN ở mục Proxy giờ chỉ lưu đăng nhập, không còn tạo sẵn 8 proxy SOCKS theo vùng (nhiều hồ sơ chọn cùng một vùng là chung IP).
+- Form Tạo hồ sơ và Sửa hồ sơ: ô Proxy có đúng một lựa chọn NordVPN; chọn xong hiện ô chọn nước. App lấy cho mỗi hồ sơ một máy chủ riêng (`createNord`, `updateNord`). Sửa mà giữ nguyên nước thì giữ máy chủ và IP; đổi nước thì lấy máy chủ mới.
+- Tạo mà không lấy được máy chủ thì bỏ hồ sơ vừa tạo, để không hồ sơ nào lỡ mở bằng IP thật.
+- Các proxy `socks.nordhold.net` của bản cũ không bị xóa; chúng chỉ không còn hiện trong ô Proxy của form (trừ hồ sơ đang dùng).
+
+Chạy thật (`tests/lab/nord-create.ts`): lưu đăng nhập tạo 0 proxy; tạo 3 hồ sơ ở Mỹ được 3/3, IP khác nhau 3/3, giữ nguyên qua hai lần mở 3/3; sửa cùng nước không đổi IP; sửa sang Nhật ra IP mới, lúc mở đúng IP đó. Test: `tests/unit.test.ts`, `tests/ui.mjs` (16 bước).
+

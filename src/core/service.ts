@@ -3,7 +3,7 @@ import { join, resolve, sep } from 'node:path';
 import { compareVersions, Engines } from './engine.ts';
 import { pickScreen } from './identity.ts';
 import { launch, dirInUse, stop, type Session } from './launcher.ts';
-import { GEO_URLS, NORD_HOSTS, isNord, lookupGeo, parseProxy, startRelay } from './proxy.ts';
+import { GEO_URLS, isNord, lookupGeo, parseProxy, startRelay } from './proxy.ts';
 import { Store } from './store.ts';
 import type { Cookie, Geo, Profile, ProfileCreate, ProfileEdit, ProxyInput, ProxyKind, Secrets } from './types.ts';
 import { decryptBackup, encryptBackup } from './backup.ts';
@@ -62,15 +62,29 @@ export class Service {
     text.split(/\r?\n/).forEach((l, i) => { if (l.trim()) try { ids.push(this.store.addProxy(parseProxy(l, kind))); } catch (e) { errors.push(`Dòng ${i + 1}: ${(e as Error).message}`); } });
     this.onChange(); return { ids, errors };
   }
-  /** Thêm các máy chủ SOCKS5 của NordVPN bằng service credentials. Máy chủ đã có cùng tên đăng nhập thì bỏ qua. */
+  /** Lưu đăng nhập NordVPN (service credentials). Máy chủ được lấy riêng cho từng hồ sơ lúc tạo hoặc sửa hồ sơ. */
   addNord(username: string, password: string) {
     username = username.trim(); password = password.trim();
     if (!username || !password) throw new Error('Hãy nhập cả username và password của service credentials');
     if (username.includes('@')) throw new Error('Đây là email đăng nhập Nord. Hãy dùng username trong mục service credentials (thiết lập thủ công) của tài khoản Nord');
-    const have = new Set(this.store.proxies().filter((p) => p.username === username).map((p) => p.host));
     this.store.setSetting('nordUser', this.store.secrets.seal(username)); this.store.setSetting('nordPass', this.store.secrets.seal(password));
-    const ids = NORD_HOSTS.filter((h) => !have.has(h)).map((host) => this.store.addProxy({ kind: 'socks5', host, port: 1080, username, password }));
-    this.onChange(); return { ids, skipped: NORD_HOSTS.length - ids.length };
+    this.onChange(); return { saved: true };
+  }
+  /** Nước của máy chủ Nord riêng mà hồ sơ đang dùng, '' nếu không có. Nord đặt tên máy chủ ở Anh là uk. */
+  nordCountry(id: string): string { if (!this.nordOwn(id)) return ''; const x = this.store.proxies().find((q) => q.id === this.store.profile(id).proxyId)!, c = x.host.slice(0, 2).toUpperCase(); return c === 'UK' ? 'GB' : c; }
+  /** Tạo hồ sơ, mỗi cái một máy chủ Nord riêng ở nước đã chọn. Hồ sơ nào không nhận được máy chủ thì bỏ, để không hồ sơ nào lỡ mở bằng IP thật. */
+  async createNord(edit: ProfileCreate, count: number, code: string): Promise<{ created: number }> {
+    if (!this.nordSaved()) throw new Error('Chưa lưu đăng nhập NordVPN. Vào mục Proxy và nhập vào khung NordVPN trước');
+    if (!(await this.nordCountries()).some((x) => x.code === String(code).toUpperCase())) throw new Error(`NordVPN không có nước ${code}`);
+    const ids = this.create({ ...edit, proxyId: null }, count).map((p) => p.id), drop = (id: string) => { try { this.trash(id); this.purge(id); } catch { /* còn trong thùng rác */ } };
+    try { await this.nordAssign(ids, code); } catch (e) { ids.forEach(drop); throw e; }
+    const lost = ids.filter((id) => !this.nordOwn(id)); lost.forEach(drop); return { created: ids.length - lost.length };
+  }
+  /** Lưu hồ sơ dùng NordVPN: giữ máy chủ đang có nếu cùng nước, khác nước (hoặc chưa có) thì lấy máy chủ riêng mới. */
+  async updateNord(id: string, edit: ProfileEdit, code: string): Promise<{ ip: string }> {
+    const { proxyId: _, ...rest } = edit; this.update(id, rest);
+    if (this.nordCountry(id) === String(code).toUpperCase()) return { ip: '' };
+    return { ip: (await this.nordSwitch(id, code)).geo.ip };
   }
   nordApi = 'https://api.nordvpn.com/v1'; #nordCountries: NordCountry[] | null = null;
   /** Đăng nhập Nord đã lưu; bản cũ chưa lưu riêng thì lấy từ một proxy Nord đã nhập. */
