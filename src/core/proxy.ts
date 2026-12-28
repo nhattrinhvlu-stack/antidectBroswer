@@ -34,7 +34,7 @@ export const proxyUrl = (p: ProxyInput) => `${p.kind === 'socks5' ? 'socks5h' : 
 /** Máy chủ SOCKS5 của NordVPN. Chỉ dùng tên có thành phố: tên chung (us, nl, se) đổi IP giữa các lần kết nối. */
 export const NORD_HOSTS = ['new-york.us', 'los-angeles.us', 'chicago.us', 'dallas.us', 'atlanta.us', 'phoenix.us', 'amsterdam.nl', 'stockholm.se'].map((c) => `${c}.socks.nordhold.net`);
 export const isNord = (host: string) => /\.nord(hold\.net|vpn\.com)$/.test(host);
-export interface Relay { port: number; close(): Promise<void>; /** Đổi proxy phía sau khi relay đang chạy (proxy xoay). Kết nối mới đi qua proxy mới. */ swap?(p: ProxyInput): void }
+export interface Relay { port: number; /** Cổng relay UDP cho WebRTC trên máy này, nếu proxy có UDP. */ udpPort?: number; close(): Promise<void>; /** Đổi proxy phía sau khi relay đang chạy (proxy xoay). Kết nối mới đi qua proxy mới. */ swap?(p: ProxyInput): void }
 /** Relay chỉ nghe trên máy này. Chromium không nhận mật khẩu proxy, nên relay đăng nhập thay. Proxy hỏng thì kết nối lỗi, không đi thẳng. */
 export async function startRelay(p: ProxyInput): Promise<Relay> {
   // Proxy HTTPS: proxy-chain không nói TLS với proxy, nên một cầu nối trên máy này bọc TLS (có kiểm tra chứng chỉ) rồi relay đi qua nó như proxy HTTP.

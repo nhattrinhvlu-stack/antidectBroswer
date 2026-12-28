@@ -32,7 +32,7 @@ export async function launch(o: { exe: string; dir: string; profile: Profile; ge
   try { const p = existsSync(prefs) ? JSON.parse(readFileSync(prefs, 'utf8')) : {}; p.profile = { ...p.profile, name: o.profile.name }; p.translate = { enabled: true, ...p.translate }; /* Chrome trên Android không có trình xem PDF: navigator.plugins rỗng */ if (o.profile.phone) { p.plugins = { ...p.plugins, always_open_pdf_externally: true }; /* phông mặc định của Android thay cho Times New Roman, Arial, Consolas */ if (o.fontsDir) { const f = { standard: 'Times New Roman' /* như Chrome trên Android: tên mặc định là Times New Roman, bảng tên thay thế đưa về Noto Serif */, sansserif: 'Roboto', serif: 'Noto Serif', fixed: 'Droid Sans Mono', cursive: 'Dancing Script', fantasy: 'Noto Serif' }; p.webkit = { ...p.webkit, webprefs: { ...p.webkit?.webprefs, fonts: Object.fromEntries(Object.entries(f).map(([k, v]) => [k, { Zyyy: v }])) } }; } } writeFileSync(prefs, JSON.stringify(p)); } catch { /* tên hiển thị không quan trọng bằng việc mở được hồ sơ */ }
   unlinkWidevine(o.dir);
   const relay = o.relay !== undefined ? o.relay : o.proxy ? await startRelay(o.proxy) : null;
-  const args = [...engineArgs(o.profile, o.geo, o.dir, relay?.port ?? null, o.fontsDir, o.rtcIp), '--remote-debugging-pipe'];
+  const args = [...engineArgs(o.profile, o.geo, o.dir, relay?.port ?? null, o.fontsDir, o.rtcIp, relay?.udpPort), '--remote-debugging-pipe'];
   if (o.headless) args.push('--headless=new');
   const portFile = join(o.dir, 'DevToolsActivePort'); rmSync(portFile, { force: true });
   if (o.debugPort) args.push('--remote-debugging-port=0');

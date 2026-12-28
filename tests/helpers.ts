@@ -1,3 +1,4 @@
+import dgram from 'node:dgram';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import net, { type AddressInfo, type Socket } from 'node:net';
@@ -39,14 +40,20 @@ async function forwarder(sitePort: number) {
   return { port: (srv.address() as AddressInfo).port, close: () => { for (const c of socks) c.destroy(); srv.close(); } };
 }
 export async function socksProxy(sitePort: number, user = 'su', pass = 'sp') {
-  const seen: string[] = [], socks = new Set<Socket>();
+  const seen: string[] = [], udpSeen: string[] = [], socks = new Set<Socket>();
   const srv = net.createServer((c) => { socks.add(c); c.on('close', () => socks.delete(c)).on('error', () => {}); let st = 0, b = Buffer.alloc(0);
     c.on('data', function on(d: Buffer) { b = Buffer.concat([b, d]);
       if (st === 0 && b.length >= 2 && b.length >= 2 + b[1]!) { b = b.subarray(2 + b[1]!); c.write(Buffer.from([5, 2])); st = 1; }
       if (st === 1 && b.length > 2) { const ul = b[1]!, pl = b[2 + ul]; if (pl === undefined || b.length < 3 + ul + pl) return; const ok = b.subarray(2, 2 + ul).toString() === user && b.subarray(3 + ul, 3 + ul + pl).toString() === pass; b = b.subarray(3 + ul + pl); c.write(Buffer.from([1, ok ? 0 : 1])); if (!ok) return void c.end(); st = 2; }
+      // UDP ASSOCIATE: proxy giả kiêm luôn máy chủ STUN, trả lời mọi yêu cầu binding với địa chỉ ngoài 198.51.100.77.
+      if (st === 2 && b.length >= 10 && b[1] === 3) { st = 3; c.off('data', on); const u = dgram.createSocket('udp4'); c.on('close', () => { try { u.close(); } catch { /* đã đóng */ } }); u.on('error', () => {});
+        u.on('message', (m, r) => { const named = m[3] === 3, off = named ? 5 + m[4]! : 8, port = m.readUInt16BE(off), data = m.subarray(off + 2); udpSeen.push(`${named ? m.subarray(5, off).toString() : [...m.subarray(4, 8)].join('.')}:${port}`);
+          if (data.length < 20 || data[0] !== 0 || data[1] !== 1) return; const xp = 45000 ^ 0x2112, ans = Buffer.concat([Buffer.from([1, 1, 0, 12]), data.subarray(4, 20), Buffer.from([0, 0x20, 0, 8, 0, 1, xp >> 8, xp & 255, 198 ^ 0x21, 51 ^ 0x12, 100 ^ 0xa4, 77 ^ 0x42])]);
+          u.send(Buffer.concat([Buffer.from([0, 0, 0, 1]), named ? Buffer.from([8, 8, 4, 4]) : m.subarray(4, 8), m.subarray(off, off + 2), ans]), r.port, r.address); });
+        u.bind(0, '127.0.0.1', () => { const pt = (u.address() as AddressInfo).port; c.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, pt >> 8, pt & 255])); }); return; }
       if (st === 2 && b.length > 6) { const t = b[3]; let host: string, n: number; if (t === 3) { n = 5 + b[4]!; host = b.subarray(5, n).toString(); } else { n = 8; host = 'ip:' + [...b.subarray(4, 8)].join('.'); } if (b.length < n + 2) return; seen.push(host); b = b.subarray(n + 2); st = 3; c.off('data', on);
         const up = net.connect(sitePort, '127.0.0.1', () => { c.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])); if (b.length) up.write(b); up.pipe(c).pipe(up); }); up.on('error', () => c.destroy()); c.on('close', () => up.destroy()); } }); });
   await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
-  return { port: (srv.address() as AddressInfo).port, seen, close: () => { for (const c of socks) c.destroy(); srv.close(); } };
+  return { port: (srv.address() as AddressInfo).port, seen, udpSeen, close: () => { for (const c of socks) c.destroy(); srv.close(); } };
 }
 export async function attach(ws: string) { const b = await chromium.connectOverCDP(ws), ctx = b.contexts()[0]!; return { b, ctx, page: await ctx.newPage() }; }

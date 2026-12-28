@@ -568,3 +568,20 @@ Sáu trang kiểm tra qua IP KiotProxy, một lượt, hồ sơ nháp máy tính
 Giới hạn: chỉ có IP Việt Nam; IP đổi sau mỗi 30 phút nên không hợp với tài khoản cần một IP cố định lâu dài; file sao lưu hồ sơ không mang theo key, nhập ở máy khác phải dán lại key.
 
 Đổi IP khi hồ sơ đang mở (cùng ngày): lần chạy dài 36 phút đầu tiên cho thấy app đã xin IP mới đúng giờ nhưng trang vẫn thấy IP cũ suốt 36 phút, vì trình duyệt giữ nguyên đường hầm đã mở qua proxy cũ. Đã sửa: khi đổi proxy, relay ngắt mọi kết nối đang mở. Đo lại bằng key thật: bấm đổi IP lúc hồ sơ đang mở, cùng cửa sổ đó thấy IP mới (Viettel TP.HCM sang Viettel Đồng Nai), khớp IP mà KiotProxy báo. Việc tự lấy IP mới trước lúc hết hạn có test tự động (`tests/e2e-proxy.test.ts`) với hai proxy giả; chưa đo lại trọn 30 phút bằng key thật sau khi sửa.
+
+## WebRTC đi UDP thật qua KiotProxy (bản 0.1.7, 28/12/2026, lõi 159 + `port_rtc_udp.py`)
+
+Gói KiotProxy có UDP (SOCKS5 UDP ASSOCIATE, tối đa 4 phiên cùng lúc). Lõi nhận kiểu mới `--fingerprint-webrtc=udp:<cổng>`: gói UDP của trang được bọc lại, gửi tới relay của app trên 127.0.0.1 (`src/core/udp-relay.ts`), relay chuyển qua phiên UDP của proxy. Máy chủ STUN gọi bằng tên thì tên được gửi cho proxy phân giải, máy này không hỏi DNS. Mỗi ổ cắm của trình duyệt một phiên UDP riêng; hết 4 phiên thì gói bị bỏ, không đi đường khác. App tự dùng kiểu này khi KiotProxy báo proxy có UDP; bật "Khai IP của proxy qua WebRTC (kiểu cũ)" trong Cài đặt thì giữ kiểu cũ. Lõi cũ gặp `udp:<cổng>` thì xử sự như kiểu `proxy` (chặn UDP).
+
+Phải xin UDP bằng `udp=true`. Tài liệu của họ nói `udpIfAllowed=true` là đủ, nhưng đo thật thì proxy trả về `udp=false`. App gửi `udp=true`, gặp mã 40001193/40001194/40001195 thì xin lại không kèm UDP.
+
+Đo bằng key thật, hồ sơ nháp máy tính, mỗi trang một lượt, đọc bằng CDP thô sau khi trang chấm xong (`tests/lab/kiot-rtc.ts`):
+
+- Ứng viên WebRTC trang thấy: một host dạng mDNS và một srflx là đúng IP của proxy (VNPT Hà Nội), do STUN của Google trả về qua UDP thật.
+- BrowserScan: 100%.
+- anti.bot: rủi ro phiên **40/100** "ELEVATED". Nhất quán WebRTC 0 OK, lối ra UDP ↔ TCP "consistent" 0, chống phát hiện 10 (không nhận ra sản phẩm), tự động hóa 0, nguồn gốc mạng 0, đồ họa/âm thanh/DNS/đồng hồ 0, bề mặt trình duyệt 10. Còn lại: VPN / Proxy 40 và tính toàn vẹn giao thức 40 "PROXY" (dấu vân tay TCP của máy chủ proxy không khớp Windows), không sửa được trong app.
+- So với NordVPN ở mục trên (cùng lõi, kiểu không khai IP): rủi ro phiên 80, WebRTC 80. Hai lần đo khác proxy và khác ngày, nên chỉ dòng WebRTC và UDP ↔ TCP là quy được cho thay đổi này.
+
+Test tự động: `tests/unit.test.ts` (relay với proxy SOCKS5 giả), `tests/e2e-proxy.test.ts` (trang trong hồ sơ thấy srflx do máy chủ STUN giả sau proxy trả về, tên máy chủ tới proxy, không gói nào đi thẳng, hai đầu trong cùng trang vẫn nối được).
+
+Build lõi: bước ghép `chrome.dll` làm Windows nới file bộ nhớ ảo thêm 2–4 GB trên ổ C trong vài phút. Ổ C còn khoảng 9 GB thì chạm ngưỡng dừng 6 GB của `build.py`; lần này phải hạ tạm ngưỡng xuống 3 GB và build với 2 luồng.

@@ -36,5 +36,20 @@ test('KiotProxy: hồ sơ đang mở, IP sắp hết hạn thì app tự lấy p
     const before = a.seen.length; await page.goto('http://only-proxy.test/probe?2'); assert.equal(await page.title(), 'ok'); assert.ok(b2.seen.includes('only-proxy.test'), 'trang phải đi qua proxy mới'); assert.equal(a.seen.length, before, 'không còn gì đi qua proxy cũ');
     assert.equal(t.svc.store.proxyWithSecret(t.svc.store.profile(p.id).proxyId!).port, b2.port, 'proxy lưu lại phải là proxy mới');
     await b.close(); await t.svc.stop(p.id);
-  } finally { api.close(); await t.dispose(); await a.close(); await b2.close(); web.close(); }
+  } finally { api.close(); await t.dispose(); a.close(); b2.close(); web.close(); }
+});
+
+test('KiotProxy có UDP: WebRTC đi UDP thật qua proxy, srflx là địa chỉ máy chủ STUN trả về, không gói nào đi thẳng', async () => {
+  const { createServer } = await import('node:http'), web = await site(), a = await socksProxy(web.port), t = tempService(['http://geo.test/geo']);
+  const api = createServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ success: true, data: { host: '127.0.0.1', socks5Port: a.port, proxyUser: 'su', proxyPass: 'sp', realIpAddress: '198.51.100.77', expirationAt: Date.now() + 1800_000, nextRequestAt: Date.now(), udp: new URL(q.url!, 'http://x').searchParams.get('udp') === 'true' } })); }); await new Promise<void>((ok) => api.listen(0, '127.0.0.1', ok));
+  try {
+    t.svc.kiotApi = `http://127.0.0.1:${(api.address() as any).port}`; await t.svc.createKiot({ name: 'K' }, 'Kgoodkey0123456789abcdef'); const p = t.svc.store.profiles()[0]!, r = await t.svc.start(p.id, { automation: true }), { b, page } = await attach(r.wsEndpoint!);
+    await page.goto('http://only-proxy.test/probe'); const udp = createSocket('udp4'); let direct = 0; udp.on('message', () => direct++); await new Promise<void>((ok) => udp.bind(0, '127.0.0.1', ok));
+    const rtc: any = await page.evaluate(`${RTC}(['stun:stun.l.google.com:19302','stun:127.0.0.1:${udp.address().port}'])`); udp.close();
+    const srflx = rtc.s.filter((c: string) => c.includes('typ srflx')); assert.ok(srflx.length > 0, 'phải có ứng viên srflx: ' + JSON.stringify(rtc.s)); assert.ok(srflx.every((c: string) => c.includes(' 198.51.100.77 45000 ')), 'srflx phải là địa chỉ máy chủ STUN thấy qua proxy: ' + srflx.join(' | '));
+    assert.ok(a.udpSeen.includes('stun.l.google.com:19302'), 'tên máy chủ STUN phải tới proxy để proxy phân giải: ' + a.udpSeen.join(',')); assert.equal(direct, 0, 'không gói UDP nào được đi thẳng, kể cả tới máy này');
+    assert.equal(rtc.s.filter((c: string) => c.includes('typ host')).length, 1); const all = JSON.stringify(rtc); for (const ip of lanIps) assert.ok(!all.includes(ip), 'lộ địa chỉ thật của máy');
+    assert.equal(await page.evaluate(LOOP), 'chào', 'WebRTC trong cùng trang vẫn phải nối được');
+    await b.close(); await t.svc.stop(p.id);
+  } finally { api.close(); await t.dispose(); a.close(); web.close(); }
 });

@@ -58,7 +58,7 @@ const KEEP_ON = ['PagePopup', 'InputMultipleFieldsUI'];
 const FRAME = { width: 16, height: 96, minWidth: 500 };
 
 /** fontsDir: thư mục phông Android cho hồ sơ điện thoại; rỗng thì hồ sơ điện thoại lộ phông của Windows. */
-export function engineArgs(p: Profile, geo: Geo | null, dir: string, relayPort: number | null, fontsDir = '', rtcIp = false): string[] {
+export function engineArgs(p: Profile, geo: Geo | null, dir: string, relayPort: number | null, fontsDir = '', rtcIp = false, udpPort = 0): string[] {
   const l = resolveLocale(p, geo), own = ownEngine(p.engine), phone = own ? parsePhone(p.phone ?? '') : null, varied = p.gpuMode === 'varied', card = varied && own && !phone ? parseGpu(p.gpu ?? '') : null;
   if (p.phone && !phone) throw new Error(own ? 'Thông tin điện thoại của hồ sơ không hợp lệ' : 'Hồ sơ điện thoại cần lõi 159 trở lên');
   const args = [
@@ -81,7 +81,7 @@ export function engineArgs(p: Profile, geo: Geo | null, dir: string, relayPort: 
   if (l.timezone) args.push(`--timezone=${l.timezone}`);
   // Có proxy: lõi không cho gói UDP nào ra khỏi máy. Mặc định không khai IP công khai nào qua WebRTC; rtcIp thì khai IP của proxy
   // (anti.bot 28/12/2026: khai IP mà không có UDP thật bị ghi "FAKE WEBRTC IP" và nghi anti-detect 90; không khai thì còn 10). Lõi cũ không hiểu tham số này và mặc định không đưa ra ứng viên nào.
-  if (own) args.push(`--fingerprint-webrtc=${relayPort === null ? 'direct' : rtcIp && geo && isIPv4(geo.ip) ? geo.ip : 'proxy'}`);
+  if (own) args.push(`--fingerprint-webrtc=${relayPort === null ? 'direct' : udpPort ? 'udp:' + udpPort : rtcIp && geo && isIPv4(geo.ip) ? geo.ip : 'proxy'}`);
   if (relayPort !== null) args.push(`--proxy-server=http://127.0.0.1:${relayPort}`, '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE *.local', '--disable-quic');
   const ext = p.extensions.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   if (ext.length) args.push(`--load-extension=${ext.join(',')}`);

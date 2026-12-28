@@ -5,12 +5,13 @@ import { pickScreen } from './identity.ts';
 import { launch, dirInUse, stop, type Session } from './launcher.ts';
 import { GEO_URLS, isNord, lookupGeo, parseProxy, startRelay, type Relay } from './proxy.ts';
 import { Store } from './store.ts';
+import { startUdpRelay } from './udp-relay.ts';
 import type { Cookie, Geo, Profile, ProfileCreate, ProfileEdit, ProxyInput, ProxyKind, Secrets } from './types.ts';
 import { decryptBackup, encryptBackup } from './backup.ts';
 
 export interface NordCountry { id: number; code: string; name: string }
 export const KIOT_REGIONS = ['', 'bac', 'trung', 'nam'];
-export interface KiotInfo { ip: string; place: string; expiresAt: number; nextChangeAt: number }
+export interface KiotInfo { ip: string; place: string; expiresAt: number; nextChangeAt: number; /** Proxy này có UDP (SOCKS5 UDP ASSOCIATE): WebRTC đi UDP thật qua proxy. */ udp: boolean }
 export type RunState = 'starting' | 'running' | 'stopping';
 export const TRASH_DAYS = 7;
 
@@ -93,15 +94,17 @@ export class Service {
   }
   // KiotProxy: proxy xoay dân cư Việt Nam. Mỗi hồ sơ giữ một key riêng; địa chỉ proxy đổi theo từng IP nên app hỏi lại API mỗi lần mở.
   kiotApi = 'https://api.kiotproxy.com/api/v1/proxies';
-  #kiot(proxyId: string | null): { key: string; region: string; expiresAt?: number } | null { const v = proxyId ? this.store.setting('kiot:' + proxyId) : ''; if (!v) return null; try { return JSON.parse(this.store.secrets.open(v)); } catch { return null; } }
-  #kiotSave(proxyId: string, k: { key: string; region: string; expiresAt?: number }) { this.store.setSetting('kiot:' + proxyId, this.store.secrets.seal(JSON.stringify(k))); }
+  #kiot(proxyId: string | null): { key: string; region: string; expiresAt?: number; udp?: boolean } | null { const v = proxyId ? this.store.setting('kiot:' + proxyId) : ''; if (!v) return null; try { return JSON.parse(this.store.secrets.open(v)); } catch { return null; } }
+  #kiotSave(proxyId: string, k: { key: string; region: string; expiresAt?: number; udp?: boolean }) { this.store.setSetting('kiot:' + proxyId, this.store.secrets.seal(JSON.stringify(k))); }
   /** Miền của từng proxy KiotProxy ('' là để KiotProxy tự chọn), theo id proxy. */
   kiotMap(): Record<string, string> { return Object.fromEntries(this.store.proxies().flatMap((x) => { const k = this.#kiot(x.id); return k ? [[x.id, k.region]] : []; })); }
   kiotOwn(id: string): boolean { return !!this.#kiot(this.store.profile(id).proxyId); }
-  async #kiotCall(which: 'current' | 'new', key: string, region: string): Promise<any | null> {
-    let j: any; try { j = await (await fetch(`${this.kiotApi}/${which}?key=${encodeURIComponent(key)}&authMode=password${which === 'new' && region ? '&region=' + region : ''}`, { signal: AbortSignal.timeout(20_000) })).json(); } catch { throw new Error('Không gọi được KiotProxy. Hãy kiểm tra mạng'); }
+  async #kiotCall(which: 'current' | 'new', key: string, region: string, udp = true): Promise<any | null> {
+    let j: any; try { j = await (await fetch(`${this.kiotApi}/${which}?key=${encodeURIComponent(key)}&authMode=password${udp ? '&udp=true' : ''}${which === 'new' && region ? '&region=' + region : ''}`, { signal: AbortSignal.timeout(20_000) })).json(); } catch { throw new Error('Không gọi được KiotProxy. Hãy kiểm tra mạng'); }
     if (j?.success && j.data?.host && j.data.socks5Port) return j.data;
     if (j?.error === 'PROXY_NOT_FOUND_BY_KEY') return null;
+    // Xin kèm UDP (đo 28/12/2026: chỉ udp=true mới bật UDP, udpIfAllowed một mình thì không). Gói không cho UDP, hết chỗ UDP hoặc proxy đang giữ không bật được: lấy proxy chỉ TCP.
+    if (udp && [40001193, 40001194, 40001195].includes(j?.code)) return this.#kiotCall(which, key, region, false);
     throw new Error('KiotProxy báo: ' + String(j?.message || j?.error || 'trả lời lạ').replaceAll(key, 'key này'));
   }
   /** Lấy proxy của key: giữ IP đang có nếu còn sống trên một phút, không thì (hoặc khi fresh) xin IP mới. */
@@ -110,7 +113,7 @@ export class Service {
     if (!d || new Date(d.expirationAt).getTime() - Date.now() < 60_000) d = await this.#kiotCall('new', key, region);
     if (!d) throw new Error('KiotProxy không cấp được proxy cho key này');
     return { px: { kind: 'socks5', host: String(d.host), port: Number(d.socks5Port), username: String(d.proxyUser ?? ''), password: String(d.proxyPass ?? ''), name: 'KiotProxy' },
-      info: { ip: String(d.realIpAddress ?? d.host), place: [d.ispName, d.locationName].filter(Boolean).join(' · '), expiresAt: new Date(d.expirationAt).getTime() || 0, nextChangeAt: new Date(d.nextRequestAt).getTime() || 0 } };
+      info: { ip: String(d.realIpAddress ?? d.host), place: [d.ispName, d.locationName].filter(Boolean).join(' · '), expiresAt: new Date(d.expirationAt).getTime() || 0, nextChangeAt: new Date(d.nextRequestAt).getTime() || 0, udp: d.udp === true } };
   }
   #kiotTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Proxy KiotProxy chết hẳn khi IP hết hạn (đo 28/12/2026: sau 30 phút, API báo không còn proxy và cổng cũ từ chối). Nên khi hồ sơ đang mở, app xin IP mới trước lúc hết hạn 20 giây và chuyển relay sang nó. */
@@ -118,7 +121,7 @@ export class Service {
     clearTimeout(this.#kiotTimers.get(id));
     const arm = (ms: number) => { const t = setTimeout(run, Math.max(5_000, ms)); t.unref?.(); this.#kiotTimers.set(id, t); };
     const run = async () => { if (this.#sessions.get(id)?.relay !== relay) return; const k = this.#kiot(pid); if (!k) return;
-      try { const r = await this.#kiotGet(k.key, k.region, true); if (this.#sessions.get(id)?.relay !== relay) return; this.store.setProxy(pid, r.px); this.#kiotSave(pid, { ...k, expiresAt: r.info.expiresAt }); relay.swap!(r.px); this.onChange(); arm(r.info.expiresAt - Date.now() - 20_000); }
+      try { const r = await this.#kiotGet(k.key, k.region, true); if (this.#sessions.get(id)?.relay !== relay) return; this.store.setProxy(pid, r.px); this.#kiotSave(pid, { ...k, expiresAt: r.info.expiresAt, udp: r.info.udp }); relay.swap!(r.px); this.onChange(); arm(r.info.expiresAt - Date.now() - 20_000); }
       catch { arm(30_000); } };
     arm(end - Date.now() - 20_000);
   }
@@ -131,7 +134,7 @@ export class Service {
     for (const x of this.store.proxies()) if (x.id !== p.proxyId && this.#kiot(x.id)?.key === key) { const who = [...this.store.profiles(), ...this.store.profiles(true)].find((q) => q.proxyId === x.id); if (who) throw new Error(`Key này đang gắn với hồ sơ "${who.name}". Mỗi key chỉ dùng cho một hồ sơ, nếu không hai hồ sơ sẽ chung một IP`); this.store.deleteProxy(x.id); }
     const r = await this.#kiotGet(key, region, false), geo = await this.nordProbe(r.px);
     const pid = mine ? p.proxyId! : this.store.addProxy(r.px); if (mine) this.store.setProxy(pid, r.px);
-    this.#kiotSave(pid, { key, region, expiresAt: r.info.expiresAt }); this.store.proxyChecked(pid, geo);
+    this.#kiotSave(pid, { key, region, expiresAt: r.info.expiresAt, udp: r.info.udp }); this.store.proxyChecked(pid, geo);
     if (!mine) { this.update(id, { proxyId: pid }); if (p.proxyId && this.store.proxies().find((x) => x.id === p.proxyId)?.host.endsWith('.proxy.nordvpn.com')) try { this.store.deleteProxy(p.proxyId); } catch { /* hồ sơ khác còn dùng */ } }
     this.onChange(); return { geo, info: r.info };
   }
@@ -140,7 +143,7 @@ export class Service {
     if (this.#state.has(id) && this.#state.get(id) !== 'running') throw new Error('Hồ sơ đang bận, hãy thử lại sau giây lát');
     const pid = this.store.profile(id).proxyId, k = this.#kiot(pid); if (!k) throw new Error('Hồ sơ này không dùng KiotProxy');
     if (region !== undefined) { if (!KIOT_REGIONS.includes(region)) throw new Error('Miền phải là bac, trung, nam hoặc để trống'); k.region = region; this.#kiotSave(pid!, k); }
-    const r = await this.#kiotGet(k.key, k.region, true); this.store.setProxy(pid!, r.px); this.#kiotSave(pid!, { ...k, expiresAt: r.info.expiresAt });
+    const r = await this.#kiotGet(k.key, k.region, true); this.store.setProxy(pid!, r.px); this.#kiotSave(pid!, { ...k, expiresAt: r.info.expiresAt, udp: r.info.udp });
     const live = this.#sessions.get(id)?.relay; if (live?.swap) { live.swap(r.px); this.#kiotWatch(id, pid!, live, r.info.expiresAt); }
     const geo = await this.nordProbe(r.px); this.store.proxyChecked(pid!, geo); this.onChange(); return { geo, info: r.info };
   }
@@ -254,8 +257,10 @@ export class Service {
       if (p.proxyId) {
         const kiot = this.#kiot(p.proxyId);
         // IP đã lưu còn sống thì dùng luôn, không hỏi lại: KiotProxy chặn key gọi API dồn dập.
-        if (kiot) { let end = kiot.expiresAt ?? 0; if (end - Date.now() < 60_000) { let r; try { r = await this.#kiotGet(kiot.key, kiot.region, false); } catch (e) { throw new Error('Không lấy được proxy từ KiotProxy nên hồ sơ không được mở: ' + (e as Error).message); } this.store.setProxy(p.proxyId, r.px); end = r.info.expiresAt; this.#kiotSave(p.proxyId, { ...kiot, expiresAt: end }); } kiotEnd = end; if (end) warnings.push(`KiotProxy: IP này còn dùng được khoảng ${Math.max(1, Math.round((end - Date.now()) / 60_000))} phút. KiotProxy là proxy xoay: hết giờ app tự lấy IP mới, trang web sẽ thấy IP đổi.`); }
+        if (kiot) { let end = kiot.expiresAt ?? 0; if (end - Date.now() < 60_000) { let r; try { r = await this.#kiotGet(kiot.key, kiot.region, false); } catch (e) { throw new Error('Không lấy được proxy từ KiotProxy nên hồ sơ không được mở: ' + (e as Error).message); } this.store.setProxy(p.proxyId, r.px); end = r.info.expiresAt; kiot.udp = r.info.udp; this.#kiotSave(p.proxyId, { ...kiot, expiresAt: end }); } kiotEnd = end; if (end) warnings.push(`KiotProxy: IP này còn dùng được khoảng ${Math.max(1, Math.round((end - Date.now()) / 60_000))} phút. KiotProxy là proxy xoay: hết giờ app tự lấy IP mới, trang web sẽ thấy IP đổi.`); }
         relay = await startRelay(this.store.proxyWithSecret(p.proxyId));
+        // Proxy KiotProxy có UDP: WebRTC đi UDP thật qua proxy thay vì bị chặn. Bật "khai IP proxy (kiểu cũ)" trong Cài đặt thì giữ kiểu cũ.
+        if (kiot?.udp && !this.rtcIp()) { const tcp = relay, udp = await startUdpRelay(this.store.proxyWithSecret(p.proxyId)); relay = { port: tcp.port, udpPort: udp.port, close: async () => { await udp.close(); await tcp.close(); }, swap: (q) => { tcp.swap!(q); udp.swap(q); } }; }
         const before = this.store.proxies().find((x) => x.id === p.proxyId)?.lastIp ?? '';
         try { geo = await lookupGeo(relay.port, this.geoUrls); this.store.proxyChecked(p.proxyId, geo); if (!kiot && before && before !== geo.ip) warnings.push(`IP của proxy này đã đổi từ ${before} sang ${geo.ip} so với lần trước. Trang web sẽ thấy tài khoản đăng nhập từ IP mới.`); }
         catch (e) { this.store.proxyChecked(p.proxyId, null, (e as Error).message); throw new Error('Proxy không dùng được nên hồ sơ không được mở: ' + (e as Error).message + this.#nordHint(p.proxyId, e)); }
