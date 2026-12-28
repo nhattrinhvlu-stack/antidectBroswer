@@ -521,3 +521,23 @@ Chạy thật: 6 hồ sơ nháp gán trong 2 giây; 6/6 giữ nguyên IP qua hai
 
 Chạy thật (`tests/lab/nord-create.ts`): lưu đăng nhập tạo 0 proxy; tạo 3 hồ sơ ở Mỹ được 3/3, IP khác nhau 3/3, giữ nguyên qua hai lần mở 3/3; sửa cùng nước không đổi IP; sửa sang Nhật ra IP mới, lúc mở đúng IP đó. Test: `tests/unit.test.ts`, `tests/ui.mjs` (16 bước).
 
+### WebRTC khi dùng proxy: mặc định không khai IP (bản 0.1.5, 28/12/2026)
+
+Proxy không chở UDP nên lõi luôn chặn UDP. Trước đây lõi khai IP của proxy làm ứng viên srflx; anti.bot ghi "FAKE WEBRTC IP" vì không có gói UDP thật nào tới từ IP đó. Đo hai kiểu qua cùng một máy chủ Nord ở Mỹ (`tests/lab/antibot-rtc.ts`, `RTC=ip PROXY=<file> node tests/lab/sites.ts`):
+
+| Trang | Khai IP proxy (kiểu cũ) | Không khai IP (mặc định mới) |
+|---|---|---|
+| anti.bot, rủi ro phiên | 90 (lượt người dùng mở tay) | 80 |
+| anti.bot, nghi anti-detect | 90, độ tin cậy cao | 10 |
+| anti.bot, WebRTC | 80, "FAKE WEBRTC IP" | 80, "probably fake" (STUN quá giờ) |
+| anti.bot, nguồn IP / VPN / giao thức | 54 / 44 / 40 | như cũ (do IP Nord) |
+| Fingerprint.com | suspect 18, VPN "public VPN IP, OS mismatch" | suspect 11, VPN "public VPN IP" |
+| BrowserScan | 100% | 100% |
+| Pixelscan | "inconsistent" vì "Proxy detected"; không che giấu, không tự động | y hệt |
+| Pixelscan bot, BrowserScan bot, IPhey, sannysoft, deviceandbrowserinfo, CreepJS, fv.pro | sạch | y hệt |
+| rebrowser, incolumitas | chỉ đỏ các mục do script nối vào đọc | y hệt |
+
+Mỗi kiểu đo một lượt. Lượt kiểu cũ chạy bằng script bị anti.bot ghi "automated browser" cả hai lần (chưa rõ vì sao; kiểu mới và lượt mở tay thì không), nên điểm tổng của kiểu cũ lấy từ lượt mở tay. Dòng WebRTC 80 chỉ hết khi UDP thật sự đi ra từ đúng IP đó, tức cần đường hầm kiểu VPN cho từng hồ sơ; chưa làm.
+
+Trong app: Cài đặt, "WebRTC khi hồ sơ dùng proxy", ô "Khai IP của proxy qua WebRTC (kiểu cũ)", mặc định tắt (`rtcMode`). Test: `tests/unit.test.ts`, `tests/e2e-proxy.test.ts` (http: kiểu cũ, socks5: mặc định), `tests/ui.mjs` (17 bước).
+

@@ -26,6 +26,9 @@ export class Service {
   dir(id: string) { return join(this.dataDir, 'profiles', id); }
   states(): Record<string, RunState> { return Object.fromEntries(this.#state); }
   session(id: string) { return this.#sessions.get(id); }
+  /** Hồ sơ có proxy khai IP của proxy qua WebRTC (kiểu cũ) thay vì không khai IP công khai nào. */
+  rtcIp() { return this.store.setting('rtcMode') === 'ip'; }
+  setRtcIp(on: boolean) { this.store.setSetting('rtcMode', on ? 'ip' : ''); this.onChange(); }
   defaultEngine() { return this.engines.installed()[0] ?? ''; }
 
   create(edit: ProfileCreate, count = 1): Profile[] {
@@ -191,7 +194,7 @@ export class Service {
         if (p.lastCountry && p.lastCountry !== geo.country) warnings.push(`Quốc gia của IP đã đổi từ ${p.lastCountry} sang ${geo.country}.`);
         if (p.timezone !== 'auto' && offset(p.timezone) !== offset(geo.timezone)) warnings.push(`Múi giờ ${p.timezone} không khớp với IP (${geo.timezone}).`);
       }
-      const s = await launch({ exe, dir: this.dir(id), profile: { ...p, engine }, geo, proxy: null, relay, debugPort: o.automation, fontsDir: this.phoneFonts });
+      const s = await launch({ exe, dir: this.dir(id), profile: { ...p, engine }, geo, proxy: null, relay, debugPort: o.automation, fontsDir: this.phoneFonts, rtcIp: this.rtcIp() });
       this.#sessions.set(id, s); this.#state.set(id, 'running'); this.store.markOpened(id, geo);
       s.exited.then(() => { this.#sessions.delete(id); this.#state.delete(id); this.onChange(); });
       this.onChange(); return { warnings, wsEndpoint: s.wsEndpoint, geo };
