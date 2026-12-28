@@ -585,3 +585,16 @@ Phải xin UDP bằng `udp=true`. Tài liệu của họ nói `udpIfAllowed=true
 Test tự động: `tests/unit.test.ts` (relay với proxy SOCKS5 giả), `tests/e2e-proxy.test.ts` (trang trong hồ sơ thấy srflx do máy chủ STUN giả sau proxy trả về, tên máy chủ tới proxy, không gói nào đi thẳng, hai đầu trong cùng trang vẫn nối được).
 
 Build lõi: bước ghép `chrome.dll` làm Windows nới file bộ nhớ ảo thêm 2–4 GB trên ổ C trong vài phút. Ổ C còn khoảng 9 GB thì chạm ngưỡng dừng 6 GB của `build.py`; lần này phải hạ tạm ngưỡng xuống 3 GB và build với 2 luồng.
+
+### Gọi video thật qua KiotProxy (28/12/2026, `tests/lab/kiot-call.ts`)
+
+Hai hồ sơ nháp trên cùng máy: A dùng KiotProxy (UDP qua relay), B không proxy. Mỗi bên phát hình 640x360 15 hình/giây (canvas chuyển động) và một kênh tiếng, kịch bản chuyển lời mời giữa hai bên. Một lượt, gọi 20 giây:
+
+- Nối được sau 0,9 giây. Cặp đường đi được chọn: phía A là địa chỉ của proxy (srflx), phía B là địa chỉ mạng nhà. Hình và tiếng của A đi ra Internet qua proxy rồi mới về B.
+- A nhận 307 hình, mất 0 gói, rung 1 ms; B nhận 306 hình, mất 0 gói hình và 1 gói tiếng trên 1020. Độ trễ khứ hồi 17–19 ms.
+- Phía A không lộ địa chỉ nào ngoài tên mDNS và IP proxy.
+- Một cuộc gọi dùng 2 ổ cắm UDP ở phía A, tức 2 trong 4 phiên UDP của key.
+
+Chưa thử: cuộc gọi dài qua lúc proxy đổi IP (các phiên UDP cũ bị đóng nên cuộc gọi sẽ phải nối lại), gọi nhóm, và các dịch vụ gọi thật (Meet, Zalo, Messenger).
+
+Ghi chú mạng: DNS của mạng này trả sai địa chỉ cho `example.com` (trỏ về bộ định tuyến), nên hồ sơ không proxy mở trang đó báo ERR_NAME_NOT_RESOLVED; `example.org` và các trang khác bình thường. Không phải lỗi của app.
