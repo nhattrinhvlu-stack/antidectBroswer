@@ -2,6 +2,7 @@
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Service } from './service.ts';
+import type { Profile } from './types.ts';
 
 export interface ScriptInfo { file: string; name: string; description: string; inputs: { key: string; label: string; value: string }[] }
 export type ItemState = 'waiting' | 'starting' | 'running' | 'done' | 'error' | 'stopped';
@@ -10,6 +11,8 @@ export interface RunInfo { script: string; startedAt: number; endedAt: number | 
 export interface RunOptions { parallel?: number; closeAfter?: boolean; timeoutMin?: number }
 /** Tiến trình con chạy runner; app dùng utilityProcess, test dùng child_process. */
 export interface Child { onMessage(fn: (m: any) => void): void; onExit(fn: (code: number | null) => void): void; kill(): void }
+
+export interface ExecJob { script: string; profile: Profile; input: Record<string, string>; outDir: string; index: number; total: number; it: RunItem; note(line: string): void; children: Set<Child>; stopped(): boolean; closeAfter?: boolean; timeoutMin?: number }
 
 const SAMPLE = `// @name Mẫu: lấy tiêu đề trang
 // @description Vào một địa chỉ, đọc tiêu đề, chụp ảnh màn hình. Dùng để thử bộ chạy.
@@ -63,30 +66,7 @@ export class Auto {
     const run: RunInfo = { script: file, startedAt: Date.now(), endedAt: null, outDir, items: profiles.map((p) => ({ id: p.id, name: p.name, state: 'waiting', logs: [], result: '', error: '' })) };
     this.#run = run; this.#stopped = false; this.onChange();
     const note = (it: RunItem, line: string) => { it.logs.push(line); if (it.logs.length > 200) it.logs.shift(); try { appendFileSync(join(outDir, 'nhat-ky.txt'), `${new Date().toLocaleTimeString('vi-VN')} [${it.name}] ${line}\n`); } catch { /* ổ đầy: vẫn chạy tiếp */ } this.onChange(); };
-    const one = async (it: RunItem, index: number) => {
-      const p = profiles[index]!; let opened = false;
-      try {
-        it.state = 'starting'; this.onChange();
-        let ws = this.svc.session(p.id)?.wsEndpoint ?? null;
-        if (!ws) {
-          if (this.svc.states()[p.id]) throw new Error('Hồ sơ đang mở bằng tay. Hãy đóng nó lại để kịch bản tự mở.');
-          const r = await this.svc.start(p.id, { automation: true }); opened = true; ws = r.wsEndpoint; for (const w of r.warnings) note(it, 'Lưu ý: ' + w);
-        }
-        if (this.#stopped) throw new Error('Đã dừng');
-        it.state = 'running'; this.onChange();
-        await new Promise<void>((ok, fail) => {
-          const arg = Buffer.from(JSON.stringify({ script, ws, profile: { id: p.id, name: p.name, folder: p.folder, tags: p.tags, notes: p.notes, phone: p.phone }, input, outDir, index, total: profiles.length })).toString('base64');
-          const c = this.fork(arg); this.#children.add(c); let settled = false;
-          const timer = setTimeout(() => { it.error = `Quá ${o.timeoutMin ?? 30} phút nên bị dừng`; c.kill(); }, (o.timeoutMin ?? 30) * 6e4);
-          c.onMessage((m) => { if (typeof m?.log === 'string') note(it, m.log); else if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; });
-          /* Tin báo kết quả có thể tới sau sự kiện thoát vài mili giây (đã gặp khi chạy 2 hồ sơ cùng lúc): thoát êm mà chưa có kết quả thì chờ thêm một nhịp rồi mới kết luận. */
-          c.onExit((code) => { clearTimeout(timer); this.#children.delete(c); const end = () => { const mark = join(outDir, `.xong-${index}.json`); if (!settled && !it.error && !this.#stopped) try { const m = JSON.parse(readFileSync(mark, 'utf8')); if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; } catch { /* không có file: kịch bản thoát thật */ } try { rmSync(mark, { force: true }); } catch { /* kệ */ } if (settled && !it.error) ok(); else fail(new Error(it.error || (this.#stopped ? 'Đã dừng' : `Kịch bản thoát giữa chừng (mã ${code})`))); };
-            if (code === 0 && !settled && !it.error && !this.#stopped) setTimeout(end, 800); else end(); });
-        });
-        it.state = 'done'; note(it, 'Xong' + (it.result ? ': ' + it.result.slice(0, 300) : ''));
-      } catch (e) { it.error = (e as Error).message; it.state = this.#stopped ? 'stopped' : 'error'; note(it, 'Lỗi: ' + it.error); }
-      finally { if (opened && o.closeAfter !== false) await this.svc.stop(p.id).catch(() => {}); this.onChange(); }
-    };
+    const one = (it: RunItem, index: number) => this.exec({ script, profile: profiles[index]!, input, outDir, index, total: profiles.length, it, note: (line) => note(it, line), children: this.#children, stopped: () => this.#stopped, closeAfter: o.closeAfter, timeoutMin: o.timeoutMin });
     const queue = run.items.map((it, i) => [it, i] as const);
     void Promise.all(Array.from({ length: Math.min(parallel, queue.length) }, async (_, w) => { await new Promise((r) => setTimeout(r, w * 1500)); for (let job; !this.#stopped && (job = queue.shift()); ) await one(job[0], job[1]); })).then(() => {
       for (const it of run.items) if (it.state === 'waiting') it.state = 'stopped';
@@ -95,6 +75,32 @@ export class Auto {
       run.endedAt = Date.now(); this.onChange();
     });
     return run;
+  }
+  /** Mở một hồ sơ, chạy kịch bản trên nó rồi đóng. Không ném lỗi: kết quả nằm trong it. Trả về true nếu kịch bản đã bắt đầu chạy (khi đó chạy lại có thể làm trùng việc). */
+  async exec(x: ExecJob): Promise<boolean> {
+      const { script, profile: p, input, outDir, index, it, note } = x; let opened = false, began = false;
+      try {
+        it.state = 'starting'; this.onChange();
+        let ws = this.svc.session(p.id)?.wsEndpoint ?? null;
+        if (!ws) {
+          if (this.svc.states()[p.id]) throw new Error('Hồ sơ đang mở bằng tay. Hãy đóng nó lại để kịch bản tự mở.');
+          const r = await this.svc.start(p.id, { automation: true }); opened = true; ws = r.wsEndpoint; for (const w of r.warnings) note('Lưu ý: ' + w);
+        }
+        if (x.stopped()) throw new Error('Đã dừng');
+        it.state = 'running'; began = true; this.onChange();
+        await new Promise<void>((ok, fail) => {
+          const arg = Buffer.from(JSON.stringify({ script, ws, profile: { id: p.id, name: p.name, folder: p.folder, tags: p.tags, notes: p.notes, phone: p.phone }, input, outDir, index, total: x.total })).toString('base64');
+          const c = this.fork(arg); x.children.add(c); let settled = false;
+          const timer = setTimeout(() => { it.error = `Quá ${x.timeoutMin ?? 30} phút nên bị dừng`; c.kill(); }, (x.timeoutMin ?? 30) * 6e4);
+          c.onMessage((m) => { if (typeof m?.log === 'string') note(m.log); else if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; });
+          /* Tin báo kết quả có thể tới sau sự kiện thoát vài mili giây (đã gặp khi chạy 2 hồ sơ cùng lúc): thoát êm mà chưa có kết quả thì chờ thêm một nhịp rồi mới kết luận. */
+          c.onExit((code) => { clearTimeout(timer); x.children.delete(c); const end = () => { const mark = join(outDir, `.xong-${index}.json`); if (!settled && !it.error && !x.stopped()) try { const m = JSON.parse(readFileSync(mark, 'utf8')); if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; } catch { /* không có file: kịch bản thoát thật */ } try { rmSync(mark, { force: true }); } catch { /* kệ */ } if (settled && !it.error) ok(); else fail(new Error(it.error || (x.stopped() ? 'Đã dừng' : `Kịch bản thoát giữa chừng (mã ${code})`))); };
+            if (code === 0 && !settled && !it.error && !x.stopped()) setTimeout(end, 800); else end(); });
+        });
+        it.state = 'done'; note('Xong' + (it.result ? ': ' + it.result.slice(0, 300) : ''));
+      } catch (e) { it.error = (e as Error).message; it.state = x.stopped() ? 'stopped' : 'error'; note('Lỗi: ' + it.error); }
+      finally { if (opened && x.closeAfter !== false) await this.svc.stop(p.id).catch(() => {}); this.onChange(); }
+      return began;
   }
   stop() { this.#stopped = true; for (const c of this.#children) c.kill(); this.onChange(); }
   async done() { while (this.busy()) await new Promise((r) => setTimeout(r, 100)); return this.#run!; }

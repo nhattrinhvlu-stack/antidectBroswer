@@ -3,16 +3,17 @@ import { createRoot } from 'react-dom/client';
 import type { Methods } from '../main.ts';
 import type { Profile, ProfileEdit, Proxy } from '../core/types.ts';
 import type { ItemState, ScriptInfo } from '../core/auto.ts';
+import { Schedules } from './schedule.tsx';
 
 declare global { interface Window { app: { call(n: string, a: unknown[]): Promise<{ ok?: any; error?: string }>; onChange(fn: () => void): void } } }
-async function call<K extends keyof Methods>(n: K, ...a: Parameters<Methods[K]>): Promise<Awaited<ReturnType<Methods[K]>>> { const r = await window.app.call(n, a); if (r.error !== undefined) throw new Error(r.error); return r.ok; }
-type State = Awaited<ReturnType<Methods['state']>>;
+export async function call<K extends keyof Methods>(n: K, ...a: Parameters<Methods[K]>): Promise<Awaited<ReturnType<Methods[K]>>> { const r = await window.app.call(n, a); if (r.error !== undefined) throw new Error(r.error); return r.ok; }
+export type State = Awaited<ReturnType<Methods['state']>>;
 type Toast = { id: number; text: string; kind: '' | 'err' | 'wr' };
-let toast: (text: string, kind?: Toast['kind']) => void = () => {};
-const run = async (fn: () => Promise<unknown>, ok?: string) => { try { await fn(); if (ok) toast(ok); return true; } catch (e) { toast((e as Error).message, 'err'); return false; } };
+export let toast: (text: string, kind?: Toast['kind']) => void = () => {};
+export const run = async (fn: () => Promise<unknown>, ok?: string) => { try { await fn(); if (ok) toast(ok); return true; } catch (e) { toast((e as Error).message, 'err'); return false; } };
 const ago = (t: number | null) => { if (!t) return 'Chưa mở'; const m = Math.floor((Date.now() - t) / 6e4); return m < 1 ? 'Vừa xong' : m < 60 ? `${m} phút trước` : m < 1440 ? `${Math.floor(m / 60)} giờ trước` : new Date(t).toLocaleDateString('vi-VN'); };
 
-function Modal(p: { title: string; onClose(): void; onSubmit(): Promise<boolean | void>; submit: string; children: ReactNode }) {
+export function Modal(p: { title: string; onClose(): void; onSubmit(): Promise<boolean | void>; submit: string; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null), [busy, setBusy] = useState(false);
   useEffect(() => { ref.current!.showModal(); }, []);
   const go = async (e: FormEvent) => { e.preventDefault(); setBusy(true); const ok = await p.onSubmit(); setBusy(false); if (ok !== false) p.onClose(); };
@@ -148,7 +149,7 @@ function App() {
   const [st, setSt] = useState<State | null>(null), [tab, setTab] = useState('all'), [ts, setTs] = useState<Toast[]>([]);
   useEffect(() => { let n = 0; toast = (text, kind = '') => { const id = ++n; setTs((t) => [...t.slice(-4), { id, text, kind }]); setTimeout(() => setTs((t) => t.filter((x) => x.id !== id)), kind ? 9000 : 4000); }; const load = () => call('state').then(setSt, (e) => toast(e.message, 'err')); load(); window.app.onChange(load); }, []);
   if (!st) return null; const folders = [...new Set(st.profiles.map((p) => p.folder))].filter(Boolean).sort((a, b) => a.localeCompare(b, 'vi')), Nav = ({ id, n, children }: { id: string; n?: number; children: ReactNode }) => <button className={tab === id ? 'on' : ''} aria-current={tab === id} onClick={() => setTab(id)}><span>{children}</span>{n !== undefined && <span className="n">{n}</span>}</button>;
-  return <><nav><h1>Antidetect</h1><Nav id="all" n={st.profiles.length}>Hồ sơ</Nav><Nav id="phone" n={st.profiles.filter((p) => p.phone).length}>Điện thoại</Nav><Nav id="proxy" n={st.proxies.length}>Proxy</Nav><Nav id="auto" n={st.auto.scripts.length}>Tự động</Nav><Nav id="trash" n={st.trash.length}>Thùng rác</Nav><Nav id="set">Cài đặt</Nav>{folders.length > 0 && <small>Thư mục</small>}{folders.map((f) => <Nav key={f} id={'f:' + f} n={st.profiles.filter((p) => p.folder === f).length}>{f}</Nav>)}</nav>
-    <main>{!st.engines.length && <div className="notice"><div><b>Cần tải lõi trình duyệt trước khi mở hồ sơ</b><br />Chromium {st.pinned}, khoảng 184 MB, từ GitHub của fingerprint-chromium.{st.installing && <progress value={st.installing.ratio} />}</div><button className="b p" disabled={!!st.installing} onClick={() => run(() => call('installPinned'), 'Đã cài lõi')}>{st.installing ? `${Math.round(st.installing.ratio * 100)}%` : 'Tải lõi'}</button></div>}{tab === 'proxy' ? <Proxies st={st} /> : tab === 'auto' ? <Automation st={st} /> : tab === 'trash' ? <Trash st={st} /> : tab === 'set' ? <Settings st={st} /> : <Profiles key={tab} st={st} phone={tab === 'phone'} folder={tab === 'all' || tab === 'phone' ? null : tab.slice(2)} />}</main><div id="toast" role="status">{ts.map((t) => <div key={t.id} className={t.kind}>{t.text}</div>)}</div></>;
+  return <><nav><h1>Antidetect</h1><Nav id="all" n={st.profiles.length}>Hồ sơ</Nav><Nav id="phone" n={st.profiles.filter((p) => p.phone).length}>Điện thoại</Nav><Nav id="proxy" n={st.proxies.length}>Proxy</Nav><Nav id="auto" n={st.auto.scripts.length}>Tự động</Nav><Nav id="sched" n={st.sched.list.length}>Lịch</Nav><Nav id="trash" n={st.trash.length}>Thùng rác</Nav><Nav id="set">Cài đặt</Nav>{folders.length > 0 && <small>Thư mục</small>}{folders.map((f) => <Nav key={f} id={'f:' + f} n={st.profiles.filter((p) => p.folder === f).length}>{f}</Nav>)}</nav>
+    <main>{!st.engines.length && <div className="notice"><div><b>Cần tải lõi trình duyệt trước khi mở hồ sơ</b><br />Chromium {st.pinned}, khoảng 184 MB, từ GitHub của fingerprint-chromium.{st.installing && <progress value={st.installing.ratio} />}</div><button className="b p" disabled={!!st.installing} onClick={() => run(() => call('installPinned'), 'Đã cài lõi')}>{st.installing ? `${Math.round(st.installing.ratio * 100)}%` : 'Tải lõi'}</button></div>}{tab === 'proxy' ? <Proxies st={st} /> : tab === 'auto' ? <Automation st={st} /> : tab === 'sched' ? <Schedules st={st} /> : tab === 'trash' ? <Trash st={st} /> : tab === 'set' ? <Settings st={st} /> : <Profiles key={tab} st={st} phone={tab === 'phone'} folder={tab === 'all' || tab === 'phone' ? null : tab.slice(2)} />}</main><div id="toast" role="status">{ts.map((t) => <div key={t.id} className={t.kind}>{t.text}</div>)}</div></>;
 }
 createRoot(document.getElementById('root')!).render(<App />);

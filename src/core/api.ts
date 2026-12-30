@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Auto, RunInfo } from './auto.ts';
+import type { Job, Scheduler } from './schedule.ts';
 import type { Service } from './service.ts';
 import type { Profile, ProfileEdit } from './types.ts';
 const MAX_BODY = 50e6, EDIT = ['name', 'folder', 'tags', 'notes', 'proxyId', 'timezone', 'language', 'startUrl', 'gpuMode', 'extensions', 'engine'];
@@ -21,7 +22,7 @@ const h = (s: string) => createHash('sha256').update(s).digest();
 /** API trên máy cho script tự động hóa. Bắt buộc token; từ chối yêu cầu do trang web gửi. */
 const runView = (r: RunInfo | null) => r && { script: r.script, running: r.endedAt === null, outDir: r.outDir, files: existsSync(r.outDir) ? readdirSync(r.outDir) : [], items: r.items.map((i) => ({ id: i.id, profile: i.name, state: i.state, error: i.error, result: i.result.slice(0, 4000), logs: i.logs.slice(-40) })) };
 export interface McpHost { message(m: unknown): Promise<unknown>; close(): Promise<void> }
-export async function startApi(svc: Service, port: number, token: string, x?: { auto: Auto; guide: string; mcp?: McpHost }): Promise<Server> {
+export async function startApi(svc: Service, port: number, token: string, x?: { auto: Auto; guide: string; mcp?: McpHost; sched?: Scheduler }): Promise<Server> {
   const srv = createServer(async (q, r) => {
     const send = (code: number, body: unknown) => { r.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); r.end(JSON.stringify(body)); };
     try {
@@ -96,9 +97,21 @@ export async function startApi(svc: Service, port: number, token: string, x?: { 
           const input = body.input ?? {}; known(input, Object.keys(input)); for (const [k, v] of Object.entries(input)) if (typeof v !== 'string') throw new Error(`input.${k} phải là chuỗi`);
           return send(202, runView(auto.run(id!, body.profiles, input, { parallel: body.parallel, closeAfter: body.closeAfter, timeoutMin: body.timeoutMin })));
         }
+        case 'GET schedules': case 'POST schedules': case 'PATCH schedules/:id': case 'DELETE schedules/:id': case 'POST schedules/:id/run': case 'GET jobs': case 'POST schedules-pause': case 'POST sheet-sync': {
+          const s = x?.sched; if (!s) return send(404, { error: 'Bản này không có phần lịch' }); const F = ['name', 'script', 'profiles', 'input', 'from', 'to', 'days', 'everyMin', 'timeoutMin', 'enabled'];
+          const job = (j: Job) => ({ id: j.id, scheduleId: j.scheduleId || null, fromSheet: !!j.sheetId, profileId: j.profileId, script: j.script, state: j.state, tries: j.tries, startedAt: j.startedAt, endedAt: j.endedAt, note: j.note });
+          if (route === 'GET schedules') return send(200, { paused: s.paused(), limits: s.limits(), counts: s.counts(), schedules: s.list() });
+          if (route === 'GET jobs') return send(200, s.jobs(1000).map(job));
+          if (route === 'POST schedules') { known(body, F); return send(201, s.save({ input: {}, days: [0, 1, 2, 3, 4, 5, 6], everyMin: 0, timeoutMin: 30, enabled: true, ...body })); }
+          if (route === 'PATCH schedules/:id') { known(body, F); const cur = s.list().find((i) => i.id === id); if (!cur) throw new Error('Không tìm thấy lịch'); const { id: _i, updatedAt: _u, ...old } = cur; return send(200, s.save({ ...old, ...body }, id)); }
+          if (route === 'DELETE schedules/:id') { s.remove(id!); return send(200, { ok: true }); }
+          if (route === 'POST schedules-pause') { known(body, ['paused']); if (typeof body.paused !== 'boolean') throw new Error('paused phải là true hoặc false'); s.setPaused(body.paused); return send(200, { ok: true }); }
+          if (route === 'POST sheet-sync') { await s.sync(); return send(200, { ok: true }); }
+          return send(202, { queued: s.runNow(id!) });
+        }
         default: return send(404, { error: 'Không có đường dẫn này' });
       }
-    } catch (e) { const m = (e as Error).message; if (!r.headersSent) send(m.startsWith('Không tìm thấy hồ sơ') || m.startsWith('Không tìm thấy proxy') || m.startsWith('Không có kịch bản') ? 404 : 400, { error: m }); }
+    } catch (e) { const m = (e as Error).message; if (!r.headersSent) send(m.startsWith('Không tìm thấy hồ sơ') || m.startsWith('Không tìm thấy proxy') || m.startsWith('Không có kịch bản') || m.startsWith('Không tìm thấy lịch') ? 404 : 400, { error: m }); }
   });
   await new Promise<void>((ok, no) => { srv.once('error', no); srv.listen(port, '127.0.0.1', ok); });
   return srv;

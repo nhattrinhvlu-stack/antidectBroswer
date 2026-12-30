@@ -72,6 +72,20 @@ Bản sao lưu có thông tin hồ sơ, proxy và cookie; không có lịch sử
 | `GET /` | Lõi đã cài, số hồ sơ, số hồ sơ đang mở |
 | `GET /engines` | Các lõi đã cài |
 
+## Lịch
+
+App phải đang mở. Mỗi hồ sơ trong lịch chạy kịch bản một lần mỗi khung giờ, hoặc lặp lại mỗi `everyMin` phút trong khung.
+
+| Lệnh | Việc |
+|---|---|
+| `GET /schedules` | Các lịch, giới hạn số hồ sơ mở, số việc theo trạng thái trong hôm nay |
+| `POST /schedules` | Tạo: `{"name": "Sáng", "script": "file.mjs", "profiles": ["id"], "from": "08:00", "to": "11:00"}`. Thêm được `input`, `days` (0 là Chủ nhật, mặc định cả tuần), `everyMin` (0 là một lần mỗi khung, nhỏ nhất 5), `timeoutMin` (mặc định 30), `enabled` |
+| `PATCH /schedules/{id}`, `DELETE /schedules/{id}` | Sửa, xóa. Việc đang chờ của lịch bị bỏ và xếp lại |
+| `POST /schedules/{id}/run` | Xếp ngay một lượt, không cần đúng giờ |
+| `GET /jobs` | Hàng đợi và các việc gần đây. `state`: `waiting`, `running`, `done`, `error` (chưa chạy được), `review` (chạy dở rồi hỏng, không tự chạy lại), `missed` (hết khung giờ) |
+| `POST /schedules-pause` | `{"paused": true}`: không mở thêm hồ sơ mới; việc đang chạy chạy nốt |
+| `POST /sheet-sync` | Đồng bộ Google Sheet ngay |
+
 ## Mã lỗi
 
 Lỗi trả về `{"error": "..."}`. `400` sai dữ liệu hoặc không làm được lúc này, `401` sai token, `403` gọi từ trang web, `404` không có, `413` dữ liệu quá 50 MB.

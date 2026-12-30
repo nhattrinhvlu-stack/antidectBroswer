@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, screen, session, shell, utilityProcess } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerSaveBlocker, safeStorage, screen, session, shell, utilityProcess } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
@@ -8,6 +8,7 @@ import GUIDE from '../docs/HUONG-DAN-AI.md';
 import { startApi, type McpHost } from './core/api.ts';
 import { Auto, type RunOptions } from './core/auto.ts';
 import { compareVersions, PINNED, type EngineRelease } from './core/engine.ts';
+import { Scheduler, type Limits, type ScheduleEdit } from './core/schedule.ts';
 import { Service } from './core/service.ts';
 import { vendorOf } from './core/gpus.ts';
 // @ts-ignore lõi MCP viết bằng JavaScript thuần để tools/mcp.mjs chạy thẳng bằng Node
@@ -31,13 +32,13 @@ const DATA = dataDir(); mkdirSync(join(DATA, 'app'), { recursive: true }); app.s
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
 let mcp: McpHost | null = null;
-let win: BrowserWindow | null = null, svc: Service, auto: Auto, api: Server | null = null, apiError = '', installing: { version: string; ratio: number } | null = null, quitting = false;
+let win: BrowserWindow | null = null, svc: Service, auto: Auto, sched: Scheduler, api: Server | null = null, apiError = '', installing: { version: string; ratio: number } | null = null, quitting = false;
 const push = (() => { let t: NodeJS.Timeout | null = null; return () => { t ??= setTimeout(() => { t = null; win?.webContents.send('changed'); }, 60); }; })();
 
 async function setApi(on: boolean) {
   if (api) { api.closeAllConnections(); await new Promise((r) => api!.close(r)); api = null; await mcp?.close().catch(() => {}); mcp = null; }
   apiError = ''; svc.store.setSetting('api', on ? '1' : '');
-  if (on) try { if (!svc.store.setting('apiToken')) svc.store.setSetting('apiToken', safeStorage.encryptString(randomBytes(24).toString('base64url')).toString('base64')); mcp = createMcp({ api: 'http://127.0.0.1:35111/v1', token, only: [], scripts: !!svc.store.setting('mcpScripts') }) as McpHost; api = await startApi(svc, 35111, token(), { auto, guide: GUIDE, mcp }); } catch (e) { apiError = (e as Error).message; }
+  if (on) try { if (!svc.store.setting('apiToken')) svc.store.setSetting('apiToken', safeStorage.encryptString(randomBytes(24).toString('base64url')).toString('base64')); mcp = createMcp({ api: 'http://127.0.0.1:35111/v1', token, only: [], scripts: !!svc.store.setting('mcpScripts') }) as McpHost; api = await startApi(svc, 35111, token(), { auto, guide: GUIDE, mcp, sched }); } catch (e) { apiError = (e as Error).message; }
   // Máy chủ MCP (tools/mcp.mjs) đọc token từ file này qua ANTIDETECT_TOKEN_FILE. Tắt API thì xóa file.
   try { if (api) writeFileSync(join(DATA, 'api-token.txt'), token()); else rmSync(join(DATA, 'api-token.txt'), { force: true }); } catch { /* không ghi được thì MCP báo thiếu token */ }
   push();
@@ -60,7 +61,7 @@ const tidy = setTimeout(() => rmSync(UPDATE_DIR, { recursive: true, force: true,
 async function installUpdate() {
   if (!PORTABLE) throw new Error('Bản này chạy từ thư mục mã nguồn nên không tự cập nhật. Đóng gói lại bằng npm run portable.');
   if (updating) throw new Error('Đang cập nhật'); if (!found) throw new Error('Hãy bấm Kiểm tra cập nhật trước');
-  if (Object.keys(svc.states()).length || auto.busy()) throw new Error('Hãy đóng hết hồ sơ và dừng kịch bản đang chạy trước khi cập nhật');
+  if (Object.keys(svc.states()).length || auto.busy() || sched.busy()) throw new Error('Hãy đóng hết hồ sơ và dừng kịch bản đang chạy trước khi cập nhật');
   updating = { ratio: 0 }; clearTimeout(tidy); push();
   try {
     const staged = await stageUpdate(found, UPDATE_DIR, (r) => { if (r - updating!.ratio > 0.01 || r === 1) { updating!.ratio = r; push(); } });
@@ -74,7 +75,7 @@ async function installUpdate() {
   } catch (e) { updating = null; push(); throw e; }
 }
 const methods = {
-  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), kiot: svc.kiotMap(), rtcIp: svc.rtcIp(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, api: { on: !!api, error: apiError, port: 35111, mcpScripts: !!svc.store.setting('mcpScripts') }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) } }),
+  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), kiot: svc.kiotMap(), rtcIp: svc.rtcIp(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, api: { on: !!api, error: apiError, port: 35111, mcpScripts: !!svc.store.setting('mcpScripts') }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) }, sched: { list: sched.list(), jobs: sched.jobs(100).map(({ id, scheduleId, sheetId, profileId, script, state, note, startedAt, endedAt }) => ({ id, scheduleId, sheet: !!sheetId, profileId, script, state, note: note.slice(0, 300), startedAt, endedAt })), counts: sched.counts(), limits: sched.limits(), paused: sched.paused(), sheet: { on: !!sched.sheet().url, error: sched.sheetError, at: sched.sheetAt } } }),
   create: (edit: any, count: number, proxyIds?: string[], nord?: string, kiot?: { key: string; region: string }): number | Promise<{ created: number }> | Promise<{ ip: string }> => { if (kiot) return svc.createKiot(edit, kiot.key, kiot.region); if (nord) return svc.createNord(edit, count, nord); if (!proxyIds?.length) return svc.create(edit, count).length; const ps = svc.create(edit, count); ps.forEach((p, i) => svc.update(p.id, { proxyId: proxyIds[i % proxyIds.length]! })); return ps.length; },
   update: async (id: string, edit: any, nord?: string, kiot?: { key: string; region: string }) => { if (kiot) return svc.updateKiot(id, edit, kiot.key, kiot.region); if (nord) return svc.updateNord(id, edit, nord); svc.update(id, edit); return { ip: '' }; }, spreadProxies: (ids: string[]) => svc.spreadProxies(ids), clone: (id: string) => { svc.clone(id); }, trash: (id: string) => svc.trash(id), restore: (id: string) => svc.restore(id),
   purge: async (ids: string[]) => { const r = await dialog.showMessageBox(win!, { type: 'warning', message: `Xóa hẳn ${ids.length} hồ sơ?`, detail: 'Cookie và dữ liệu đăng nhập sẽ mất và không khôi phục được.', buttons: ['Hủy', 'Xóa hẳn'], defaultId: 0, cancelId: 0 }); if (r.response === 1) for (const id of ids) svc.purge(id); },
@@ -95,6 +96,9 @@ const methods = {
   autoRun: (file: string, ids: string[], input: Record<string, string>, o: RunOptions) => { auto.run(file, ids, input, o); }, autoStop: () => auto.stop(),
   autoOpen: (what: 'scripts' | 'out') => shell.openPath(what === 'out' && auto.current() ? auto.current()!.outDir : auto.dir),
   autoDelete: async (file: string) => { await shell.trashItem(auto.path(file)); push(); }, /* vào Thùng rác của Windows, còn lấy lại được */
+  // Lịch: tự mở hồ sơ theo khung giờ hoặc theo Google Sheet.
+  schedSave: (e: ScheduleEdit, id?: string) => { sched.save(e, id); }, schedDelete: (id: string) => sched.remove(id), schedNow: (id: string) => sched.runNow(id), schedPause: (on: boolean) => sched.setPaused(on), schedLimits: (l: Limits) => sched.setLimits(l), schedClear: () => sched.clearWaiting(),
+  sheetScript: () => { clipboard.writeText(sched.sheetScript()); }, sheetSet: (url: string) => sched.setSheet(url), sheetSync: () => sched.sync(), schedOut: () => { const d = join(DATA, 'automation', 'lich'); mkdirSync(d, { recursive: true }); return shell.openPath(d); },
   pickFolder: async () => { const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] }); return r.canceled ? null : r.filePaths[0]; },
 };
 export type Methods = typeof methods;
@@ -102,6 +106,9 @@ export type Methods = typeof methods;
 app.whenReady().then(async () => {
   svc = new Service(DATA, { seal: (s) => safeStorage.encryptString(s).toString('base64'), open: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')) }, { onChange: push, phoneFonts: app.isPackaged ? join(process.resourcesPath, 'android-fonts') : join(app.getAppPath(), 'assets', 'android-fonts') });
   auto = new Auto(svc, DATA, (arg) => { const c = utilityProcess.fork(join(__dirname, 'runner.cjs'), [arg], { stdio: 'ignore', serviceName: 'Kịch bản Antidetect' }); return { onMessage: (f) => c.on('message', f), onExit: (f) => c.on('exit', f), kill: () => { c.kill(); } }; }, push);
+  // Có lịch đang bật thì giữ máy khỏi ngủ (màn hình vẫn tắt được); hết lịch thì thả ra.
+  let awake = -1; const keepAwake = () => { const want = sched.active(); if (want && awake < 0) awake = powerSaveBlocker.start('prevent-app-suspension'); else if (!want && awake >= 0) { powerSaveBlocker.stop(awake); awake = -1; } };
+  sched = new Scheduler(svc, auto, { onChange: () => { push(); keepAwake(); } }); keepAwake();
   // Card khai trong hồ sơ mới phải cùng hãng với card thật, vì ảnh WebGL vẫn do card thật vẽ.
   { const d = screen.getPrimaryDisplay(); svc.store.display = { width: d.size.width, height: d.size.height, scale: d.scaleFactor }; } // màn hình thật: hồ sơ máy tính mới chỉ khai màn hình không lớn hơn nó
   app.getGPUInfo('basic').then((i: any) => { const d = (i.gpuDevice ?? []).find((x: any) => x.active) ?? i.gpuDevice?.[0]; svc.store.gpuVendor = vendorOf(d?.vendorId ?? 0); }).catch(() => {});
@@ -116,7 +123,8 @@ app.whenReady().then(async () => {
   win.webContents.on('will-navigate', (e) => e.preventDefault()); win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.once('ready-to-show', () => win!.show()); win.on('closed', () => { win = null; }); await win.loadURL(page);
   if (svc.store.setting('api')) await setApi(true);
+  sched.start();
 });
 app.on('second-instance', () => { win?.restore(); win?.focus(); });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', (e) => { if (quitting || !svc) return; e.preventDefault(); quitting = true; auto?.stop(); svc.stopAll().finally(() => { svc.close(); app.quit(); }); });
+app.on('before-quit', (e) => { if (quitting || !svc) return; e.preventDefault(); quitting = true; auto?.stop(); Promise.resolve(sched?.close()).then(() => svc.stopAll()).finally(() => { svc.close(); app.quit(); }); });
