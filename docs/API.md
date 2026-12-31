@@ -86,6 +86,8 @@ App phải đang mở. Mỗi hồ sơ trong lịch chạy kịch bản một l�
 | `POST /schedules-pause` | `{"paused": true}`: không mở thêm hồ sơ mới; việc đang chạy chạy nốt |
 | `POST /sheet-sync` | Đồng bộ Google Sheet ngay |
 
+Cột Ngày của Google Sheet nhận: để trống (làm một lần), `05/01/2027`, `05/01/2027 - 10/01/2027`, `Mỗi ngày`, `T2, T4, T6`, `Mùng 1, 15 hằng tháng`. Mỗi lượt chạy xong được ghi thêm vào trang tính Nhật ký. Ghi `Dừng` vào ô Trạng thái để bỏ một dòng. Khung giờ trôi qua lúc app tắt thì ghi Lỡ hẹn, không làm bù.
+
 ## Mã lỗi
 
 Lỗi trả về `{"error": "..."}`. `400` sai dữ liệu hoặc không làm được lúc này, `401` sai token, `403` gọi từ trang web, `404` không có, `413` dữ liệu quá 50 MB.

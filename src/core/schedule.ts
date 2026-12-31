@@ -5,20 +5,26 @@ import { join } from 'node:path';
 import type { Auto, Child, RunItem } from './auto.ts';
 import { isNord } from './proxy.ts';
 import type { Service } from './service.ts';
-import { appsScript, SHEET_URL, syncSheet, type SheetRow, type SheetUpdate } from './sheet.ts';
+import { appsScript, SHEET_URL, syncSheet, type SheetLog, type SheetRow, type SheetStatus, type SheetUpdate } from './sheet.ts';
 import type { Profile } from './types.ts';
+import { parseWhen } from './when.ts';
 
 export interface ScheduleEdit { name: string; script: string; profiles: string[]; input: Record<string, string>; from: string; to: string; days: number[]; everyMin: number; timeoutMin: number; enabled: boolean }
 export interface Schedule extends ScheduleEdit { id: string; updatedAt: number }
 /** review: kịch bản đã chạy dở rồi hỏng, không tự chạy lại vì có thể làm trùng việc. missed: hết khung giờ mà chưa tới lượt. */
 export type JobState = 'waiting' | 'running' | 'done' | 'error' | 'review' | 'missed';
-export interface Job { id: number; key: string; scheduleId: string; sheetId: string; profileId: string; script: string; input: string; state: JobState; dueAt: number; until: number | null; tries: number; startedAt: number | null; endedAt: number | null; note: string; sent: string; fromT: string; toT: string }
+export interface Job { id: number; key: string; scheduleId: string; sheetId: string; profileId: string; script: string; input: string; state: JobState; dueAt: number; until: number | null; tries: number; startedAt: number | null; endedAt: number | null; note: string; sent: string; fromT: string; toT: string; h: string }
+/** Một dòng của bảng có cột Ngày: app giữ lại và tới ngày thì xếp việc. nextAt là lúc mở khung giờ kế tiếp; null là không còn lần nào. */
+interface Dated { id: string; h: string; profileId: string; script: string; input: string; date: string; fromT: string; toT: string; repeat: number; nextAt: number | null; rev: number; sent: number }
 export interface Limits { maxOpen: number; maxNord: number; shareIp: boolean }
 
 const HM = /^([01]?\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/, MIN = 6e4, TRIES = 3;
 const mins = (s: string) => { const m = s.match(HM); if (!m) throw new Error(`Giờ không hợp lệ: ${s || '(trống)'}. Viết dạng 08:00`); return +m[1]! * 60 + +m[2]!; };
 const pad = (n: number) => String(n).padStart(2, '0'), day = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const clock = (t: number | null) => { if (!t) return ''; const d = new Date(t); return `${day(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+
+/** Kịch bản trả về một chuỗi thì ghi đúng chuỗi đó, không kèm dấu ngoặc của JSON. */
+const plain = (s: string) => { try { const v = JSON.parse(s); return typeof v === 'string' ? v : s; } catch { return s; } };
 
 /** Khung giờ đang mở tại thời điểm now, hoặc null. Khung qua đêm (22:00 đến 02:00) tính theo ngày bắt đầu; hai giờ bằng nhau là cả ngày. */
 export function windowAt(from: string, to: string, days: number[], now: number): { start: number; end: number; date: string } | null {
@@ -31,8 +37,17 @@ export function windowAt(from: string, to: string, days: number[], now: number):
   return null;
 }
 
+/** Khung giờ đầu tiên kết thúc sau thời điểm t, tính cả khung đang mở. */
+export function nextWindow(date: string, from: string, to: string, t: number): { start: number; end: number } | null {
+  const w = parseWhen(date), a = mins(from), b = mins(to), n = new Date(t), d = new Date(Math.max(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1).getTime(), w.first ?? 0));
+  for (let i = 0; i < 800 && (w.last === null || d.getTime() <= w.last); i++, d.setDate(d.getDate() + 1)) {
+    if (!w.match(d)) continue; const at = (m: number, plus = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + plus, 0, m).getTime(), end = at(b, b <= a ? 1 : 0); if (end > t) return { start: at(a), end };
+  }
+  return null;
+}
+
 export class Scheduler {
-  svc: Service; auto: Auto; now: () => number; onChange: () => void; sheetError = ''; sheetAt: number | null = null;
+  svc: Service; auto: Auto; now: () => number; onChange: () => void; sheetError = ''; sheetAt: number | null = null; /** Bảng còn dùng Apps Script bản cũ, chưa có cột Ngày. */ sheetOld = false;
   #children = new Set<Child>(); #running = new Map<number, { job: Job; profile: Profile }>(); #stopping = false; #ticking = false; #syncing: Promise<void> | null = null; #planned = new Map<string, string>(); #timers: NodeJS.Timeout[] = []; #outDir: string; #sync: typeof syncSheet;
   constructor(svc: Service, auto: Auto, o: { now?: () => number; onChange?: () => void; sync?: typeof syncSheet } = {}) {
     this.svc = svc; this.auto = auto; this.now = o.now ?? Date.now; this.onChange = o.onChange ?? (() => {}); this.#sync = o.sync ?? syncSheet; this.#outDir = join(auto.dataDir, 'automation', 'lich');
@@ -40,6 +55,8 @@ export class Scheduler {
       CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, scheduleId TEXT NOT NULL DEFAULT '', sheetId TEXT NOT NULL DEFAULT '', profileId TEXT NOT NULL, script TEXT NOT NULL, input TEXT NOT NULL,
         state TEXT NOT NULL DEFAULT 'waiting', dueAt INTEGER NOT NULL, until INTEGER, tries INTEGER NOT NULL DEFAULT 0, startedAt INTEGER, endedAt INTEGER, note TEXT NOT NULL DEFAULT '', sent TEXT NOT NULL DEFAULT '', fromT TEXT NOT NULL DEFAULT '', toT TEXT NOT NULL DEFAULT '');
       CREATE INDEX IF NOT EXISTS jobs_state ON jobs(state, dueAt); CREATE INDEX IF NOT EXISTS jobs_sheet ON jobs(sheetId);`);
+    if (!(this.#db.prepare('PRAGMA table_info(jobs)').all() as any[]).some((c) => c.name === 'h')) this.#db.exec("ALTER TABLE jobs ADD COLUMN h TEXT NOT NULL DEFAULT ''");
+    this.#db.exec('CREATE TABLE IF NOT EXISTS sheetrows(id TEXT PRIMARY KEY, h TEXT NOT NULL, profileId TEXT NOT NULL, script TEXT NOT NULL, input TEXT NOT NULL, date TEXT NOT NULL, fromT TEXT NOT NULL, toT TEXT NOT NULL, repeat INTEGER NOT NULL, nextAt INTEGER, rev INTEGER NOT NULL DEFAULT 0, sent INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS sheetrows_next ON sheetrows(nextAt)');
     // App bị tắt ngang: không biết việc đã làm tới đâu nên không tự chạy lại.
     this.#db.prepare("UPDATE jobs SET state='review', endedAt=?, note='App bị tắt khi đang chạy, hãy xem việc đã làm tới đâu' WHERE state='running'").run(this.now());
     this.#db.prepare("DELETE FROM jobs WHERE endedAt < ? AND sent IN ('', state)").run(this.now() - 30 * 864e5);
@@ -107,7 +124,21 @@ export class Scheduler {
       });
       this.#planned.set(s.id, mark); this.onChange();
     }
+    this.#planSheet(now);
   }
+  /** Dòng của bảng đã tới ngày: xếp một việc rồi tính lần kế tiếp. App tắt suốt khung giờ thì ghi bỏ lỡ, không làm bù. */
+  #planSheet(now: number) {
+    const due = this.#db.prepare('SELECT * FROM sheetrows WHERE nextAt<=? ORDER BY rowid').all(now) as unknown as Dated[]; if (!due.length) return;
+    const add = this.#db.prepare('INSERT OR IGNORE INTO jobs(key,sheetId,profileId,script,input,state,dueAt,until,endedAt,note,h) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+    this.svc.store.tx(() => { for (const r of due) {
+      const w = nextWindow(r.date, r.fromT, r.toT, r.nextAt!)!, late = w.end <= now;
+      add.run(r.repeat ? `lap|${r.id}|${w.start}` : `ngay|${r.id}|${w.start}|${r.rev}`, r.id, r.profileId, r.script, r.input, late ? 'missed' : 'waiting', w.start, w.end, late ? now : null, late ? `App không chạy trong khung giờ ${clock(w.start)}` : '', r.h);
+      if (r.repeat) this.#db.prepare('UPDATE sheetrows SET nextAt=?, sent=0 WHERE id=?').run(nextWindow(r.date, r.fromT, r.toT, Math.max(w.end, late ? now : 0))?.start ?? null, r.id); else this.#db.prepare('DELETE FROM sheetrows WHERE id=?').run(r.id);
+    } });
+    this.onChange();
+  }
+  /** Số dòng của bảng đang hẹn ngày hoặc lặp lại. */
+  dated(): number { return (this.#db.prepare('SELECT count(*) n FROM sheetrows').get() as any).n; }
   /** Lý do chưa mở được hồ sơ này lúc này; rỗng là mở được. */
   #blocked(p: Profile, open: Profile[], l: Limits, px: Map<string, { host: string; kind: string; port: number; lastIp: string }>): string {
     if (this.svc.states()[p.id]) return 'Hồ sơ đang mở';
@@ -136,7 +167,7 @@ export class Scheduler {
     } finally { this.#ticking = false; }
   }
   #note(id: number, note: string) { this.#db.prepare('UPDATE jobs SET note=? WHERE id=?').run(note, id); this.onChange(); }
-  #end(id: number, state: JobState, note: string) { this.#db.prepare('UPDATE jobs SET state=?, endedAt=?, note=? WHERE id=?').run(state, this.now(), note.slice(0, 2000), id); this.onChange(); }
+  #end(id: number, state: JobState, note: string) { this.#db.prepare('UPDATE jobs SET state=?, endedAt=?, note=? WHERE id=?').run(state, this.now(), note.slice(0, 40000), id); this.onChange(); }
   async #run(j: Job, p: Profile) {
     this.#running.set(j.id, { job: j, profile: p }); this.#db.prepare("UPDATE jobs SET state='running', startedAt=?, tries=tries+1, note='' WHERE id=?").run(this.now(), j.id); this.onChange();
     const it: RunItem = { id: p.id, name: p.name, state: 'waiting', logs: [], result: '', error: '' }; let began = false;
@@ -146,8 +177,8 @@ export class Scheduler {
       const note = (line: string) => { try { appendFileSync(join(outDir, 'nhat-ky.txt'), `${new Date().toLocaleTimeString('vi-VN')} [${p.name}] ${line}\n`); } catch { /* ổ đầy: vẫn chạy tiếp */ } if (this.#running.has(j.id) && !line.startsWith('Lỗi: ')) this.#note(j.id, line.slice(0, 300)); };
       began = await this.auto.exec({ script, profile: p, input: JSON.parse(j.input), outDir, index: 0, total: 1, it, note, children: this.#children, stopped: () => this.#stopping, timeoutMin });
     } catch (e) { it.state = 'error'; it.error = (e as Error).message; }
-    if (it.state === 'done') this.#end(j.id, 'done', it.result);
-    else if (began) this.#end(j.id, 'review', it.error);
+    if (it.state === 'done') this.#end(j.id, 'done', plain(it.result));
+    else if (began) this.#end(j.id, 'review', it.error.split('\n    at ')[0]!.replace(/^Error: /, ''));
     // Chưa chạy được dòng nào của kịch bản (proxy lỗi, hồ sơ không mở được): thử lại vẫn an toàn.
     else if (this.#stopping) this.#db.prepare("UPDATE jobs SET state='waiting', startedAt=NULL, tries=tries-1, note='' WHERE id=?").run(j.id);
     else if (j.tries + 1 < TRIES) this.#db.prepare("UPDATE jobs SET state='waiting', startedAt=NULL, dueAt=?, note=? WHERE id=?").run(this.now() + 2 * MIN, `Thử lại sau 2 phút (lần ${j.tries + 1}/${TRIES}): ${it.error}`.slice(0, 500), j.id);
@@ -169,30 +200,63 @@ export class Scheduler {
   sync(): Promise<void> { return (this.#syncing ??= this.#doSync().finally(() => { this.#syncing = null; })); }
   async #doSync() {
     const { url, key } = this.sheet(); if (!url || this.#stopping) return;
-    const LABEL: Record<JobState, SheetUpdate['status']> = { waiting: 'Đã nhận', running: 'Đang chạy', done: 'Đã xong', error: 'Lỗi', missed: 'Lỗi', review: 'Cần xem lại' };
+    const LABEL: Record<JobState, SheetStatus> = { waiting: 'Đã nhận', running: 'Đang chạy', done: 'Đã xong', error: 'Lỗi', missed: 'Lỡ hẹn', review: 'Cần xem lại' }, db = this.#db;
     try {
-      const out = this.#db.prepare("SELECT * FROM jobs WHERE sheetId<>'' AND sent<>state ORDER BY id LIMIT 200").all() as unknown as Job[];
-      const rows = await this.#sync(url, key, out.map((j) => ({ id: j.sheetId, status: LABEL[j.state], startedAt: clock(j.startedAt), endedAt: clock(j.endedAt), note: j.state === 'waiting' ? '' : j.note.slice(0, 1000) })));
-      const mark = this.#db.prepare('UPDATE jobs SET sent=? WHERE id=?'); for (const j of out) mark.run(j.state, j.id);
-      const sentNow = new Set(out.map((j) => j.sheetId)), bad: SheetUpdate[] = []; let took = 0;
-      this.svc.store.tx(() => { for (const r of rows) { if (sentNow.has(r.id)) continue; const e = this.#take(r); if (e) bad.push({ id: r.id, status: 'Lỗi', note: e }); else took++; } });
-      if (bad.length) await this.#sync(url, key, bad);
-      this.sheetError = ''; this.sheetAt = this.now(); if (took) this.#soon();
+      const out = db.prepare("SELECT * FROM jobs WHERE sheetId<>'' AND sent<>state ORDER BY id LIMIT 500").all() as unknown as Job[], rowOf = db.prepare('SELECT * FROM sheetrows WHERE id=?'), names = new Map([...this.svc.store.profiles(), ...this.svc.store.profiles(true)].map((p) => [p.id, p.name]));
+      const ups = new Map<string, SheetUpdate>(), logs: SheetLog[] = [], over: string[] = [], told: Dated[] = db.prepare('SELECT * FROM sheetrows WHERE sent=0 ORDER BY rowid LIMIT 500').all() as unknown as Dated[];
+      const left = db.prepare("SELECT state FROM jobs WHERE sheetId=? AND state IN ('waiting','running') ORDER BY state LIMIT 1");
+      const base = (r: Dated): SheetUpdate => { const l = left.get(r.id) as { state: JobState } | undefined; return { id: r.id, status: l?.state === 'running' ? 'Đang chạy' : r.repeat ? 'Đang lặp' : 'Đã hẹn', next: clock(r.nextAt) }; };
+      for (const r of told) ups.set(r.id, base(r));
+      for (const j of out) {
+        const r = rowOf.get(j.sheetId) as unknown as Dated | undefined, end = j.state !== 'waiting' && j.state !== 'running', note = j.note.slice(0, 40000);
+        if (end) logs.push({ id: `${j.sheetId}#${j.id}`, profile: names.get(j.profileId) ?? 'Hồ sơ đã xóa', script: j.script.replace(/\.mjs$/i, ''), task: String(JSON.parse(j.input).viec ?? ''), status: LABEL[j.state], startedAt: clock(j.startedAt), endedAt: clock(j.endedAt), note });
+        if (!j.key.startsWith('lap|')) { ups.set(j.sheetId, { id: j.sheetId, status: LABEL[j.state], startedAt: clock(j.startedAt), endedAt: clock(j.endedAt), note: j.state === 'waiting' ? '' : note, next: '' }); continue; }
+        if (!r) continue; // dòng lặp đã bị dừng hay xóa: kết quả lượt cuối chỉ vào Nhật ký
+        const u = base(r); if (end) { Object.assign(u, { startedAt: clock(j.startedAt), endedAt: clock(j.endedAt), note }); if (r.nextAt === null && !left.get(r.id)) { u.status = LABEL[j.state]; over.push(r.id); } } else if (j.state === 'running') Object.assign(u, { startedAt: clock(j.startedAt), endedAt: '' });
+        ups.set(r.id, { ...ups.get(r.id), ...u });
+      }
+      const a = await this.#sync(url, key, [...ups.values()], { logs }), more: SheetUpdate[] = []; let took = 0;
+      const mark = db.prepare('UPDATE jobs SET sent=? WHERE id=?'), changed: string[] = [];
+      this.svc.store.tx(() => {
+        for (const j of out) mark.run(j.state, j.id); for (const r of told) db.prepare('UPDATE sheetrows SET sent=1 WHERE id=? AND nextAt IS ?').run(r.id, r.nextAt); for (const id of over) db.prepare('DELETE FROM sheetrows WHERE id=? AND nextAt IS NULL').run(id);
+        if (!a.old) {
+          for (const id of a.stop) { this.#drop(id); more.push({ id, status: 'Đã dừng', next: '' }); }
+          // Dòng bị xóa khỏi bảng thì bỏ việc chưa chạy; dòng bị sửa thì hỏi lại nội dung mới.
+          const live = new Map(a.live), skip = new Set([...a.stop, ...a.rows.map((r) => r.id)]);
+          for (const k of db.prepare("SELECT id, h, 1 row FROM sheetrows WHERE sent=1 UNION ALL SELECT sheetId, h, 0 FROM jobs WHERE sheetId<>'' AND state='waiting' AND sent='waiting' AND key NOT LIKE 'lap|%'").all() as { id: string; h: string; row: number }[]) {
+            if (skip.has(k.id)) continue; const h = live.get(k.id); if (h === undefined) this.#drop(k.id); else if (!k.h && !k.row) db.prepare("UPDATE jobs SET h=? WHERE sheetId=? AND state='waiting'").run(h, k.id); else if (k.h !== h) changed.push(k.id);
+          }
+        }
+      });
+      const rows = a.rows.filter((r) => !ups.has(r.id)); if (changed.length) { const want = new Set(changed.slice(0, 500)), b = await this.#sync(url, key, [], { want: [...want] }); rows.push(...b.rows.filter((r) => want.has(r.id))); }
+      this.svc.store.tx(() => { for (const r of rows) { const e = this.#take(r); if (e) more.push({ id: r.id, status: 'Lỗi', note: e, next: '' }); else took++; } });
+      if (more.length) await this.#sync(url, key, more);
+      this.sheetOld = a.old; this.sheetError = ''; this.sheetAt = this.now(); if (took) this.#soon();
     } catch (e) { this.sheetError = (e as Error).message; throw e; } finally { this.onChange(); }
   }
+  /** Quên một dòng của bảng cùng các việc chưa chạy của nó. Việc đang chạy vẫn chạy nốt. */
+  #drop(id: string) { this.#db.prepare('DELETE FROM sheetrows WHERE id=?').run(id); this.#db.prepare("DELETE FROM jobs WHERE sheetId=? AND state='waiting'").run(id); }
   /** Ghi "Đã nhận" sớm thay vì chờ 60 giây. */
   #soon() { setTimeout(() => { void this.sync().catch(() => {}); }, 500).unref(); }
-  /** Nhận một dòng của bảng. Trả về lỗi nếu dòng viết sai. */
+  /** Nhận một dòng mới, dòng vừa sửa, hoặc dòng được xóa ô trạng thái để chạy lại. Trả về lỗi nếu dòng viết sai. */
   #take(r: SheetRow): string {
-    const last = this.#db.prepare('SELECT * FROM jobs WHERE sheetId=? ORDER BY id DESC LIMIT 1').get(r.id) as unknown as Job | undefined;
-    if (last && (last.state === 'waiting' || last.state === 'running')) { this.#db.prepare("UPDATE jobs SET sent='' WHERE id=?").run(last.id); return ''; }
-    // Đã xong mà ô trạng thái lại trống: người dùng xóa trạng thái để chạy lại.
+    const db = this.#db, last = db.prepare("SELECT * FROM jobs WHERE sheetId=? AND key NOT LIKE 'lap|%' ORDER BY id DESC LIMIT 1").get(r.id) as unknown as Job | undefined, row = db.prepare('SELECT * FROM sheetrows WHERE id=?').get(r.id) as unknown as Dated | undefined;
+    if (row && row.h === r.h) { db.prepare('UPDATE sheetrows SET sent=0 WHERE id=?').run(r.id); return ''; }
+    if (last && (last.state === 'running' || (last.state === 'waiting' && last.h === r.h))) { db.prepare("UPDATE jobs SET sent='', h=? WHERE id=?").run(r.h, last.id); return ''; }
+    this.#drop(r.id);
     const same = this.svc.store.profiles().filter((p) => p.name.trim().toLowerCase() === r.profile.toLowerCase() || p.id === r.profile);
     if (!same.length) return `Không có hồ sơ tên "${r.profile}"`; if (same.length > 1) return `Có ${same.length} hồ sơ cùng tên "${r.profile}". Hãy đổi tên cho khác nhau`;
     if (!r.script) return 'Chưa ghi kịch bản'; const low = r.script.toLowerCase(), sc = this.auto.list().filter((s) => [s.file, s.file.replace(/\.mjs$/i, ''), s.name].some((n) => n.toLowerCase() === low));
     if (sc.length !== 1) return sc.length ? `Có ${sc.length} kịch bản cùng tên "${r.script}". Hãy ghi tên file` : `Không có kịch bản "${r.script}"`;
-    if (!!r.from !== !!r.to) return 'Phải ghi cả Từ giờ và Đến giờ, hoặc bỏ trống cả hai'; if (r.from) try { mins(r.from); mins(r.to); } catch (e) { return (e as Error).message; }
-    const input = { ...Object.fromEntries(sc[0]!.inputs.map((i) => [i.key, i.value])), viec: r.task };
-    this.#db.prepare('INSERT INTO jobs(key,sheetId,profileId,script,input,dueAt,fromT,toT) VALUES(?,?,?,?,?,?,?,?)').run(`sheet|${r.id}|${last ? last.id : 0}`, r.id, same[0]!.id, sc[0]!.file, JSON.stringify(input), this.now(), r.from, r.to); return '';
+    if (!!r.from !== !!r.to) return 'Phải ghi cả Từ giờ và Đến giờ, hoặc bỏ trống cả hai';
+    const input = JSON.stringify({ ...Object.fromEntries(sc[0]!.inputs.map((i) => [i.key, i.value])), viec: r.task }), rev = last?.id ?? 0;
+    try {
+      if (r.from) { mins(r.from); mins(r.to); }
+      if (r.date) {
+        const w = parseWhen(r.date), from = r.from || '00:00', to = r.to || '00:00', next = nextWindow(r.date, from, to, this.now()); if (!next) return 'Ngày giờ này đã qua';
+        db.prepare('INSERT INTO sheetrows(id,h,profileId,script,input,date,fromT,toT,repeat,nextAt,rev) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(r.id, r.h, same[0]!.id, sc[0]!.file, input, r.date, from, to, w.repeat ? 1 : 0, next.start, rev); return '';
+      }
+    } catch (e) { return (e as Error).message; }
+    db.prepare('INSERT INTO jobs(key,sheetId,profileId,script,input,dueAt,fromT,toT,h) VALUES(?,?,?,?,?,?,?,?,?)').run(`sheet|${r.id}|${rev}|${r.h}`, r.id, same[0]!.id, sc[0]!.file, input, this.now(), r.from, r.to, r.h); return '';
   }
 }
