@@ -9,6 +9,7 @@ import GUIDE from '../docs/HUONG-DAN-AI.md';
 import { startApi, type McpHost } from './core/api.ts';
 import { Auto, type RunOptions } from './core/auto.ts';
 import { compareVersions, PINNED, type EngineRelease } from './core/engine.ts';
+import { Google } from './core/google.ts';
 import { refText } from './core/ref.ts';
 import { Scheduler, type Limits, type ScheduleEdit } from './core/schedule.ts';
 import { Service } from './core/service.ts';
@@ -30,6 +31,8 @@ function dataDir(): string {
   mkdirSync(d, { recursive: true }); mkdirSync(dirname(pointer), { recursive: true }); if (app.isPackaged) writeFileSync(pointer, JSON.stringify({ dataDir: d }));
   return d;
 }
+/** Chỉ để thử giao diện ở bản phát triển; bản đóng gói luôn dùng Google thật. */
+const FAKE_GOOGLE = !app.isPackaged && process.env.ANTIDETECT_FAKE_GOOGLE ? JSON.parse(process.env.ANTIDETECT_FAKE_GOOGLE) : null;
 const DATA = dataDir(); mkdirSync(join(DATA, 'app'), { recursive: true }); app.setPath('userData', join(DATA, 'app'));
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
@@ -77,7 +80,7 @@ async function installUpdate() {
   } catch (e) { updating = null; push(); throw e; }
 }
 const methods = {
-  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), kiot: svc.kiotMap(), rtcIp: svc.rtcIp(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, exts: exts.list(), api: { on: !!api, error: apiError, port: 35111, mcpScripts: !!svc.store.setting('mcpScripts') }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) }, sched: { list: sched.list(), jobs: sched.jobs(100).map(({ id, scheduleId, sheetId, profileId, script, state, note, startedAt, endedAt }) => ({ id, scheduleId, sheet: !!sheetId, profileId, script, state, note: note.slice(0, 300), startedAt, endedAt })), counts: sched.counts(), limits: sched.limits(), paused: sched.paused(), sheet: { on: !!sched.sheet().url, error: sched.sheetError, at: sched.sheetAt, old: sched.sheetOld, dated: sched.dated() } } }),
+  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), kiot: svc.kiotMap(), rtcIp: svc.rtcIp(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, exts: exts.list(), api: { on: !!api, error: apiError, port: 35111, mcpScripts: !!svc.store.setting('mcpScripts') }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) }, sched: { list: sched.list(), jobs: sched.jobs(100).map(({ id, scheduleId, sheetId, profileId, script, state, note, startedAt, endedAt }) => ({ id, scheduleId, sheet: !!sheetId, profileId, script, state, note: note.slice(0, 300), startedAt, endedAt })), counts: sched.counts(), limits: sched.limits(), paused: sched.paused(), sheet: { on: sched.sheetOn(), google: (({ g }) => g ? { title: g.title, email: g.email } : null)(sched.sheet()), client: !!sched.google.client, waiting: sched.google.waiting, machine: sched.machine, error: sched.sheetError, at: sched.sheetAt, old: sched.sheetOld, dated: sched.dated() } } }),
   create: (edit: any, count: number, proxyIds?: string[], nord?: string, kiot?: { key: string; region: string }): number | Promise<{ created: number }> | Promise<{ ip: string }> => { if (kiot) return svc.createKiot(edit, kiot.key, kiot.region); if (nord) return svc.createNord(edit, count, nord); if (!proxyIds?.length) return svc.create(edit, count).length; const ps = svc.create(edit, count); ps.forEach((p, i) => svc.update(p.id, { proxyId: proxyIds[i % proxyIds.length]! })); return ps.length; },
   update: async (id: string, edit: any, nord?: string, kiot?: { key: string; region: string }) => { if (kiot) return svc.updateKiot(id, edit, kiot.key, kiot.region); if (nord) return svc.updateNord(id, edit, nord); svc.update(id, edit); return { ip: '' }; }, spreadProxies: (ids: string[]) => svc.spreadProxies(ids), clone: (id: string) => { svc.clone(id); }, trash: (id: string) => svc.trash(id), restore: (id: string) => svc.restore(id),
   purge: async (ids: string[]) => { const r = await dialog.showMessageBox(win!, { type: 'warning', message: `Xóa hẳn ${ids.length} hồ sơ?`, detail: 'Cookie và dữ liệu đăng nhập sẽ mất và không khôi phục được.', buttons: ['Hủy', 'Xóa hẳn'], defaultId: 0, cancelId: 0 }); if (r.response === 1) for (const id of ids) svc.purge(id); },
@@ -101,6 +104,7 @@ const methods = {
   // Lịch: tự mở hồ sơ theo khung giờ hoặc theo Google Sheet.
   schedSave: (e: ScheduleEdit, id?: string) => { sched.save(e, id); }, schedDelete: (id: string) => sched.remove(id), schedNow: (id: string) => sched.runNow(id), schedPause: (on: boolean) => sched.setPaused(on), schedLimits: (l: Limits) => sched.setLimits(l), schedClear: () => sched.clearWaiting(),
   copyIds: (ids: string[]) => { const all = new Map(svc.store.profiles().map((p) => [p.id, p])); clipboard.writeText(ids.flatMap((i) => all.get(i) ?? []).map(refText).join('\n')); },
+  googleClient: async () => { const t = FAKE_GOOGLE ? FAKE_GOOGLE.file : await open('Mã ứng dụng Google', ['json']); if (t === null) return false; sched.setGoogleClient(t); return true; }, googleConnect: (pick: boolean) => sched.googleConnect(pick, (u) => (FAKE_GOOGLE ? void fetch(u) : shell.openExternal(u))), googleCancel: () => sched.google.cancel(), sheetOpen: () => { const g = sched.sheet().g; if (g) return shell.openExternal('https://docs.google.com/spreadsheets/d/' + g.id + '/edit'); },
   sheetScript: () => { clipboard.writeText(sched.sheetScript()); }, sheetSet: (url: string) => sched.setSheet(url), sheetSync: () => sched.sync(), schedOut: () => { const d = join(DATA, 'automation', 'lich'); mkdirSync(d, { recursive: true }); return shell.openPath(d); },
   // Tiện ích tải từ cửa hàng Chrome.
   extAdd: (link: string) => exts.add(link), extCheck: (id: string) => exts.check(id), extUpdate: (id: string, accept: boolean) => exts.update(id, accept), extAssign: (id: string, ids: string[]) => exts.assign(id, ids),
@@ -115,7 +119,7 @@ app.whenReady().then(async () => {
   exts = new Extensions(svc, DATA);
   // Có lịch đang bật thì giữ máy khỏi ngủ (màn hình vẫn tắt được); hết lịch thì thả ra.
   let awake = -1; const keepAwake = () => { const want = sched.active(); if (want && awake < 0) awake = powerSaveBlocker.start('prevent-app-suspension'); else if (!want && awake >= 0) { powerSaveBlocker.stop(awake); awake = -1; } };
-  sched = new Scheduler(svc, auto, { onChange: () => { push(); keepAwake(); } }); keepAwake();
+  sched = new Scheduler(svc, auto, { google: FAKE_GOOGLE ? new Google(FAKE_GOOGLE) : undefined, onChange: () => { push(); keepAwake(); } }); keepAwake();
   // Card khai trong hồ sơ mới phải cùng hãng với card thật, vì ảnh WebGL vẫn do card thật vẽ.
   { const d = screen.getPrimaryDisplay(); svc.store.display = { width: d.size.width, height: d.size.height, scale: d.scaleFactor }; } // màn hình thật: hồ sơ máy tính mới chỉ khai màn hình không lớn hơn nó
   app.getGPUInfo('basic').then((i: any) => { const d = (i.gpuDevice ?? []).find((x: any) => x.active) ?? i.gpuDevice?.[0]; svc.store.gpuVendor = vendorOf(d?.vendorId ?? 0); }).catch(() => {});

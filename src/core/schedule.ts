@@ -1,9 +1,11 @@
 // Lịch: tự mở hồ sơ theo khung giờ, chạy kịch bản, đóng rồi mở hồ sơ kế tiếp. Việc lấy từ lịch trong app hoặc từ Google Sheet.
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import type { Auto, Child, RunItem } from './auto.ts';
 import { isNord } from './proxy.ts';
+import { Google, parseClient, type GoogleLink } from './google.ts';
 import { findProfiles } from './ref.ts';
 import type { Service } from './service.ts';
 import { appsScript, SHEET_URL, syncSheet, type SheetLog, type SheetRow, type SheetStatus, type SheetUpdate } from './sheet.ts';
@@ -51,8 +53,9 @@ export function nextWindow(date: string, from: string, to: string, t: number): {
 
 export class Scheduler {
   svc: Service; auto: Auto; now: () => number; onChange: () => void; sheetError = ''; sheetAt: number | null = null; /** Bảng còn dùng Apps Script bản cũ, chưa có cột Ngày. */ sheetOld = false;
-  #children = new Set<Child>(); #running = new Map<number, { job: Job; profile: Profile }>(); #stopping = false; #ticking = false; #syncing: Promise<void> | null = null; #planned = new Map<string, string>(); #timers: NodeJS.Timeout[] = []; #outDir: string; #sync: typeof syncSheet;
-  constructor(svc: Service, auto: Auto, o: { now?: () => number; onChange?: () => void; sync?: typeof syncSheet } = {}) {
+  #children = new Set<Child>(); #running = new Map<number, { job: Job; profile: Profile }>(); #stopping = false; #ticking = false; #syncing: Promise<void> | null = null; #planned = new Map<string, string>(); #timers: NodeJS.Timeout[] = []; #outDir: string; #sync: typeof syncSheet; google: Google; machine: string;
+  constructor(svc: Service, auto: Auto, o: { now?: () => number; onChange?: () => void; sync?: typeof syncSheet; google?: Google; machine?: string } = {}) {
+    this.google = o.google ?? new Google(); this.machine = o.machine ?? hostname(); const c = svc.store.setting('googleClient'); if (c) this.google.client = JSON.parse(svc.store.secrets.open(c));
     this.svc = svc; this.auto = auto; this.now = o.now ?? Date.now; this.onChange = o.onChange ?? (() => {}); this.#sync = o.sync ?? syncSheet; this.#outDir = join(auto.dataDir, 'automation', 'lich');
     this.#db.exec(`CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY, data TEXT NOT NULL, updatedAt INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, scheduleId TEXT NOT NULL DEFAULT '', sheetId TEXT NOT NULL DEFAULT '', profileId TEXT NOT NULL, script TEXT NOT NULL, input TEXT NOT NULL,
@@ -72,7 +75,7 @@ export class Scheduler {
   async close() { for (const t of this.#timers) clearInterval(t); this.#stopping = true; for (const c of this.#children) c.kill(); while (this.#running.size) await new Promise((r) => setTimeout(r, 50)); await this.#syncing?.catch(() => {}); }
   busy() { return this.#running.size > 0; }
   /** Có việc nào có thể tới giờ chạy không: app dùng để giữ máy khỏi ngủ. */
-  active() { return !this.paused() && (this.busy() || !!this.sheet().url || this.list().some((s) => s.enabled)); }
+  active() { return !this.paused() && (this.busy() || this.sheetOn() || this.list().some((s) => s.enabled)); }
 
   limits(): Limits { const n = (k: string, d: number) => Number(this.svc.store.setting(k)) || d; return { maxOpen: n('schedMax', 8), maxNord: n('schedNord', 8), shareIp: !!this.svc.store.setting('schedShareIp') }; }
   setLimits(l: Limits) {
@@ -189,20 +192,31 @@ export class Scheduler {
     this.#running.delete(j.id); this.onChange();
   }
 
-  sheet(): { url: string; key: string } { const v = this.svc.store.setting('sheet'); return v ? JSON.parse(this.svc.store.secrets.open(v)) : { url: '', key: '' }; }
-  #sheetSave(v: { url: string; key: string }) { this.svc.store.setSetting('sheet', this.svc.store.secrets.seal(JSON.stringify(v))); }
+  sheetOn() { const s = this.sheet(); return !!(s.url || s.g); }
+  sheet(): { url: string; key: string; g?: GoogleLink } { const v = this.svc.store.setting('sheet'); return v ? JSON.parse(this.svc.store.secrets.open(v)) : { url: '', key: '' }; }
+  #sheetSave(v: { url: string; key: string; g?: GoogleLink }) { this.svc.store.setSetting('sheet', this.svc.store.secrets.seal(JSON.stringify(v))); }
   /** Đoạn Apps Script có sẵn khóa riêng của app này để dán vào bảng tính. */
   sheetScript(): string { const s = this.sheet(); if (!s.key) { s.key = randomBytes(18).toString('base64url'); this.#sheetSave(s); } return appsScript(s.key); }
   async setSheet(url: string) {
     url = url.trim(); const s = this.sheet();
-    if (!url) { this.#sheetSave({ ...s, url: '' }); this.sheetError = ''; this.sheetAt = null; this.onChange(); return; }
+    if (!url) { this.google.cancel(); this.#sheetSave({ url: '', key: s.key }); this.sheetError = ''; this.sheetAt = null; this.onChange(); return; }
     if (this.#sync === syncSheet && !SHEET_URL.test(url)) throw new Error('Địa chỉ phải có dạng https://script.google.com/macros/s/.../exec, lấy ở bước Triển khai trong Apps Script');
     if (!s.key) throw new Error('Hãy bấm Chép Apps Script và dán vào bảng tính trước');
-    this.#sheetSave({ ...s, url }); try { await this.sync(); } catch (e) { this.#sheetSave({ ...s, url: '' }); this.sheetError = ''; this.onChange(); throw e; }
+    this.#sheetSave({ url, key: s.key }); try { await this.sync(); } catch (e) { this.#sheetSave({ ...s, url: '' }); this.sheetError = ''; this.onChange(); throw e; }
+  }
+  /** Lưu mã ứng dụng Google từ file JSON tải ở Google Cloud. */
+  setGoogleClient(text: string) { const c = parseClient(text); this.svc.store.setSetting('googleClient', this.svc.store.secrets.seal(JSON.stringify(c))); this.google.client = c; this.onChange(); }
+  /** Đăng nhập Google trong trình duyệt của người dùng rồi nối bảng họ chọn, hoặc tạo bảng mới. Hỏng giữa chừng thì giữ bảng đang nối. */
+  async googleConnect(pick: boolean, openUrl: (url: string) => unknown): Promise<string> {
+    const wait = this.google.login(pick, openUrl, this.sheet().g?.email); this.onChange(); let t: Awaited<typeof wait>; try { t = await wait; } finally { this.onChange(); }
+    const g = await this.google.open(t.refresh, pick ? t.ids[0] : undefined); await this.#syncing?.catch(() => {}); const old = this.sheet(); this.#sheetSave({ url: '', key: old.key, g });
+    try { await this.sync(); } catch (e) { this.#sheetSave(old); this.sheetError = ''; this.onChange(); throw e; } return g.title;
   }
   sync(): Promise<void> { return (this.#syncing ??= this.#doSync().finally(() => { this.#syncing = null; })); }
   async #doSync() {
-    const { url, key } = this.sheet(); if (!url || this.#stopping) return;
+    const { url, key, g } = this.sheet(); if (!(url || g) || this.#stopping) return;
+    const mineOf = () => { const own = this.svc.store.profiles(), known = new Map<string, boolean>(); return (p: string) => known.get(p) ?? (known.set(p, findProfiles(own, p).length > 0), known.get(p)!); };
+    const send = (ups: SheetUpdate[], o: { logs?: SheetLog[]; want?: string[] } = {}) => (g ? this.google.sync(g, ups, { ...o, own: mineOf(), machine: this.machine }) : this.#sync(url, key, ups, o));
     const LABEL: Record<JobState, SheetStatus> = { waiting: 'Đã nhận', running: 'Đang chạy', done: 'Đã xong', error: 'Lỗi', missed: 'Lỡ hẹn', review: 'Cần xem lại' }, db = this.#db;
     try {
       const out = db.prepare("SELECT * FROM jobs WHERE sheetId<>'' AND sent<>state ORDER BY id LIMIT 500").all() as unknown as Job[], rowOf = db.prepare('SELECT * FROM sheetrows WHERE id=?'), names = new Map([...this.svc.store.profiles(), ...this.svc.store.profiles(true)].map((p) => [p.id, p.name]));
@@ -218,7 +232,7 @@ export class Scheduler {
         const u = base(r); if (end) { Object.assign(u, { startedAt: clock(j.startedAt), endedAt: clock(j.endedAt), note }); if (r.nextAt === null && !left.get(r.id)) { u.status = LABEL[j.state]; over.push(r.id); } } else if (j.state === 'running') Object.assign(u, { startedAt: clock(j.startedAt), endedAt: '' });
         ups.set(r.id, { ...ups.get(r.id), ...u });
       }
-      const a = await this.#sync(url, key, [...ups.values()], { logs }), more: SheetUpdate[] = []; let took = 0;
+      const a = await send([...ups.values()], { logs }), more: SheetUpdate[] = []; let took = 0;
       const mark = db.prepare('UPDATE jobs SET sent=? WHERE id=?'), changed: string[] = [];
       this.svc.store.tx(() => {
         for (const j of out) mark.run(j.state, j.id); for (const r of told) db.prepare('UPDATE sheetrows SET sent=1 WHERE id=? AND nextAt IS ?').run(r.id, r.nextAt); for (const id of over) db.prepare('DELETE FROM sheetrows WHERE id=? AND nextAt IS NULL').run(id);
@@ -231,12 +245,12 @@ export class Scheduler {
           }
         }
       });
-      const rows = a.rows.filter((r) => !ups.has(r.id)); if (changed.length) { const want = new Set(changed.slice(0, 500)), b = await this.#sync(url, key, [], { want: [...want] }); rows.push(...b.rows.filter((r) => want.has(r.id))); }
+      const rows = a.rows.filter((r) => !ups.has(r.id)); if (changed.length) { const want = new Set(changed.slice(0, 500)), b = await send([], { want: [...want] }); rows.push(...b.rows.filter((r) => want.has(r.id))); }
       // Nhiều máy có thể đọc chung một bảng: hồ sơ không có ở đây thì chờ máy khác nhận trước, quá hạn mới báo lỗi.
       const own = this.svc.store.profiles(), fresh = new Set(a.rows.map((r) => r.id)), seen = this.#foreign; this.#foreign = new Map();
-      const mine = rows.filter((r) => { if (!fresh.has(r.id) || findProfiles(own, r.profile).length) return true; const k = r.id + '|' + r.h, t = seen.get(k) ?? this.now(); if (this.now() - t >= FOREIGN_MS) return true; this.#foreign.set(k, t); return false; });
+      const mine = rows.filter((r) => { if (!fresh.has(r.id) || findProfiles(own, r.profile).length) return !(fresh.has(r.id) && r.id.startsWith('tam:')); /* tam: hồ sơ vừa được tạo, lượt sau dòng sẽ có mã thật */ const k = r.id + '|' + r.h, t = seen.get(k) ?? this.now(); if (this.now() - t >= FOREIGN_MS) return true; this.#foreign.set(k, t); return false; });
       this.svc.store.tx(() => { for (const r of mine) { const e = this.#take(r); if (e) more.push({ id: r.id, status: 'Lỗi', note: e, next: '' }); else took++; } });
-      if (more.length) await this.#sync(url, key, more);
+      if (more.length) await send(more);
       this.sheetOld = a.old; this.sheetError = ''; this.sheetAt = this.now(); if (took) this.#soon();
     } catch (e) { this.sheetError = (e as Error).message; throw e; } finally { this.onChange(); }
   }

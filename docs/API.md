@@ -88,6 +88,8 @@ App phải đang mở. Mỗi hồ sơ trong lịch chạy kịch bản một l�
 
 Cột Hồ sơ nhận ID ngắn chép từ app (`#a1b2c3d4`, phía sau ghi gì cũng được), ID đầy đủ hoặc tên. Nhiều máy có thể đọc chung một bảng: máy không có hồ sơ để dòng đó cho máy khác, sau 150 giây không máy nào nhận mới báo lỗi.
 
+Nối Google Sheet: mục Lịch, bấm **Đăng nhập Google và chọn bảng** (hoặc **Tạo bảng mới**). Lần đầu trên mỗi máy, app hỏi file mã ứng dụng: file JSON loại Desktop app tạo ở Google Cloud, đã bật Google Sheets API, Google Drive API và Google Picker API. App chỉ được dùng bảng bạn chọn hoặc bảng app tạo. Mã ứng dụng còn ở trạng thái Testing thì cứ 7 ngày phải đăng nhập lại, và chỉ email trong danh sách Test users đăng nhập được. Cách nối bằng Apps Script vẫn dùng được. Cột Máy cho biết máy nào đã nhận dòng đó.
+
 Cột Ngày của Google Sheet nhận: để trống (làm một lần), `05/01/2027`, `05/01/2027 - 10/01/2027`, `Mỗi ngày`, `T2, T4, T6`, `Mùng 1, 15 hằng tháng`. Mỗi lượt chạy xong được ghi thêm vào trang tính Nhật ký. Ghi `Dừng` vào ô Trạng thái để bỏ một dòng. Khung giờ trôi qua lúc app tắt thì ghi Lỡ hẹn, không làm bù.
 
 ## Mã lỗi
