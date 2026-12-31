@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { Auto, Child, RunItem } from './auto.ts';
 import { isNord } from './proxy.ts';
 import { Google, hash, parseClient, type GoogleLink } from './google.ts';
+import { MUSE_FILE } from './muse-script.ts';
 import { findProfiles, refText } from './ref.ts';
 import type { Service } from './service.ts';
 import { appsScript, SHEET_URL, syncSheet, type SheetLog, type SheetRow, type SheetStatus, type SheetUpdate } from './sheet.ts';
@@ -85,7 +86,7 @@ export class Scheduler {
   async close() { for (const t of this.#timers) clearInterval(t); this.#stopping = true; for (const c of this.#children) c.kill(); while (this.#running.size) await new Promise((r) => setTimeout(r, 50)); await this.#syncing?.catch(() => {}); }
   busy() { return this.#running.size > 0; }
   /** Có việc nào có thể tới giờ chạy không: app dùng để giữ máy khỏi ngủ. */
-  active() { return !this.paused() && (this.busy() || this.sheetOn() || this.list().some((s) => s.enabled)); }
+  active() { return !this.paused() && (this.busy() || this.sheetOn() || !!this.svc.store.setting('hub') || this.list().some((s) => s.enabled)); }
 
   limits(): Limits { const n = (k: string, d: number) => Number(this.svc.store.setting(k)) || d; return { maxOpen: n('schedMax', 8), maxNord: n('schedNord', 8), shareIp: !!this.svc.store.setting('schedShareIp') }; }
   setLimits(l: Limits) {
@@ -185,7 +186,7 @@ export class Scheduler {
   #note(id: number, note: string) { this.#db.prepare('UPDATE jobs SET note=? WHERE id=?').run(note, id); this.onChange(); }
   #end(id: number, state: JobState, note: string) { this.#db.prepare('UPDATE jobs SET state=?, endedAt=?, note=?, chat=? WHERE id=?').run(state, this.now(), note.slice(0, 40000), chatOf(note), id); this.onChange(); }
   async #run(j: Job, p: Profile) {
-    this.#running.set(j.id, { job: j, profile: p }); this.#db.prepare("UPDATE jobs SET state='running', startedAt=?, tries=tries+1, note='' WHERE id=?").run(this.now(), j.id); this.onChange();
+    this.#running.set(j.id, { job: j, profile: p }); this.#db.prepare("UPDATE jobs SET state='running', startedAt=?, tries=tries+1, note='' WHERE id=?").run(this.now(), j.id); this.onChange(); if (j.key.startsWith('noi|')) this.onHub();
     const it: RunItem = { id: p.id, name: p.name, state: 'waiting', logs: [], result: '', error: '' }; let began = false;
     try {
       const script = this.auto.path(j.script), outDir = join(this.#outDir, day(new Date(this.now())), String(j.id)); mkdirSync(outDir, { recursive: true });
@@ -199,7 +200,18 @@ export class Scheduler {
     else if (this.#stopping) this.#db.prepare("UPDATE jobs SET state='waiting', startedAt=NULL, tries=tries-1, note='' WHERE id=?").run(j.id);
     else if (j.tries + 1 < TRIES) this.#db.prepare("UPDATE jobs SET state='waiting', startedAt=NULL, dueAt=?, note=? WHERE id=?").run(this.now() + 2 * MIN, `Thử lại sau 2 phút (lần ${j.tries + 1}/${TRIES}): ${it.error}`.slice(0, 500), j.id);
     else this.#end(j.id, 'error', it.error);
-    this.#running.delete(j.id); this.onChange();
+    this.#running.delete(j.id); this.onChange(); if (j.key.startsWith('noi|')) this.onHub();
+  }
+
+  /** Việc nối Muse do trang giao việc yêu cầu: khóa là "noi|<mã lệnh>". */
+  onHub: () => void = () => {};
+  /** Các lệnh nối còn phải báo: đang chờ, đang chạy, hoặc đã xong mà trang chưa biết. */
+  hubJobs(): Job[] { return this.#db.prepare("SELECT * FROM jobs WHERE key LIKE 'noi|%' AND (state IN ('waiting','running') OR sent<>state) ORDER BY id LIMIT 500").all() as unknown as Job[]; }
+  /** Trang đã nhận báo cáo. Việc xong thì bỏ luôn câu nối vì trong đó có mã. */
+  hubSent(jobs: Job[]) { for (const j of jobs) if (j.state !== 'waiting' && j.state !== 'running') this.#db.prepare("UPDATE jobs SET sent=state, input='{}' WHERE id=? AND state=?").run(j.id, j.state); }
+  hubTake(id: string, profileId: string, text: string) {
+    const sc = this.auto.list().find((s) => s.file === MUSE_FILE), ok = !!sc && this.svc.store.profiles().some((p) => p.id === profileId), input = JSON.stringify({ ...Object.fromEntries((sc?.inputs ?? []).map((i) => [i.key, i.value])), viec: text }), now = this.now();
+    this.#db.prepare('INSERT OR IGNORE INTO jobs(key,profileId,script,input,state,dueAt,endedAt,note) VALUES(?,?,?,?,?,?,?,?)').run('noi|' + id, profileId, MUSE_FILE, input, ok ? 'waiting' : 'error', now, ok ? null : now, ok ? '' : sc ? 'Hồ sơ không còn trên máy này' : 'App thiếu kịch bản Giao việc cho Muse'); this.onChange(); this.onHub();
   }
 
   sheetOn() { const s = this.sheet(); return !!(s.url || s.g); }

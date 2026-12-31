@@ -1,0 +1,21 @@
+// Thử app với máy chủ giao việc thật (thư mục muse-viec cạnh repo này); máy không có thư mục đó thì bỏ qua.
+import assert from 'node:assert/strict'; import { existsSync, mkdtempSync, rmSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join, resolve } from 'node:path'; import { test } from 'node:test'; import { pathToFileURL } from 'node:url';
+import { Auto, type ExecJob } from '../src/core/auto.ts'; import { Hub } from '../src/core/hub.ts'; import { Scheduler } from '../src/core/schedule.ts'; import { tempService } from './helpers.ts';
+const SRV = resolve('../muse-viec/server.mjs');
+test('bấm Thêm trên trang: app mở đúng hồ sơ, gửi câu nối, báo tình trạng, không để lại mã', { skip: !existsSync(SRV) }, async () => {
+  const { taoMayChu, datMatKhau } = await import(pathToFileURL(SRV).href), dir = mkdtempSync(join(tmpdir(), 'hub-')), { http, db } = taoMayChu({ dir }); datMatKhau(db, 'thu-nghiem-123'); await new Promise<void>((k) => http.listen(0, '127.0.0.1', k)); const B = 'http://127.0.0.1:' + http.address().port; let ck = '';
+  const api = async (p: string, b?: unknown): Promise<any> => { const r = await fetch(B + '/api/' + p, { method: b ? 'POST' : 'GET', headers: { cookie: ck, 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); if (p === 'vao') ck = r.headers.get('set-cookie')!.split(';')[0]!; return r.json(); }, acc = async () => (await api('acc'))[0];
+  const t = tempService([]), sent: string[] = []; let end: (how: string) => void = () => {}; const auto = new Auto(t.svc, t.dir, () => { throw new Error('không dùng'); });
+  auto.exec = async (x: ExecJob) => { sent.push(x.profile.name); const cau = x.input.viec!; x.note('Muse đang trả lời ' + cau); const how = await new Promise<string>((ok) => { end = ok; }); const url = /URL (\S+) /.exec(cau)![1]!; if (how === 'ok') { await fetch(url, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) }); x.it.state = 'done'; x.it.result = 'đã nối ' + url; return true; } x.it.state = 'error'; x.it.error = how; return true; };
+  const sched = new Scheduler(t.svc, auto, { machine: 'MAY-THU' }), hub = new Hub(t.svc, sched), wait = async (f: () => Promise<boolean>) => { for (let i = 0; i < 100; i++) { if (await f()) return; await new Promise((r) => setTimeout(r, 50)); } throw new Error('chờ quá lâu'); };
+  try {
+    await api('vao', { mk: 'thu-nghiem-123' }); const p = t.svc.store.createProfile({ name: 'muse 001', proxyId: null }); t.svc.store.createProfile({ name: 'khác', proxyId: null });
+    await assert.rejects(hub.set('https://x.test/abc'), /Địa chỉ chưa đúng/); await assert.rejects(hub.set(B + '/may/mm_' + 'x'.repeat(40)), /gỡ máy này/); assert.equal(hub.on(), false);
+    await api('acc/noi', { ten: ['Muse 001'] }); assert.equal((await acc()).noi_tt, 'cho'); const link = (await api('may', {})).link; await hub.set(link); assert.equal((await api('may'))[0].hoso.length, 2);
+    assert.equal(sched.hubJobs().length, 1); sched.setPaused(true); await hub.sync(); assert.equal((await api('may'))[0].dung, 1); sched.tick(); assert.equal(sent.length, 0); sched.setPaused(false); sched.tick(); assert.deepEqual(sent, ['muse 001']);
+    await wait(async () => (await acc()).noi_tt === 'mo'); await hub.sync(); let a = await acc(); assert.equal(a.may, 'MAY-THU'); assert.equal(a.hoso, p.id); assert.match(a.noi_ghi, /Muse đang trả lời/); assert.ok(!/mv_\w{5}/.test(a.noi_ghi), 'không gửi mã ngược lên trang');
+    end('ok'); await wait(async () => (await acc()).noi_tt === 'xong'); a = await acc(); assert.ok(a.thay >= a.noi_luc); assert.equal(sched.hubJobs().length, 0); assert.equal(sched.jobs()[0]!.input, '{}');
+    await hub.sync(); sched.tick(); assert.equal(sent.length, 1, 'không chạy lại'); await api('acc/noi-lai', { id: a.id }); await hub.sync(); sched.tick(); assert.equal(sent.length, 2); end('Muse báo cần đăng nhập'); await wait(async () => (await acc()).noi_tt === 'xem'); assert.match((await acc()).noi_ghi, /cần đăng nhập/);
+    await api('may/xoa', { id: (await api('may'))[0].id }); await assert.rejects(hub.sync(), /gỡ máy này/); assert.equal(hub.on(), false, 'bị gỡ thì thôi hỏi');
+  } finally { await hub.close(); await sched.close(); http.closeAllConnections(); http.close(); db.close(); rmSync(dir, { recursive: true, force: true }); await t.dispose(); }
+});
