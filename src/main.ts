@@ -9,6 +9,7 @@ import GUIDE from '../docs/HUONG-DAN-AI.md';
 import { startApi, type McpHost } from './core/api.ts';
 import { Auto, type RunOptions } from './core/auto.ts';
 import { compareVersions, PINNED, type EngineRelease } from './core/engine.ts';
+import { refText } from './core/ref.ts';
 import { Scheduler, type Limits, type ScheduleEdit } from './core/schedule.ts';
 import { Service } from './core/service.ts';
 import { vendorOf } from './core/gpus.ts';
@@ -99,6 +100,7 @@ const methods = {
   autoDelete: async (file: string) => { await shell.trashItem(auto.path(file)); push(); }, /* vào Thùng rác của Windows, còn lấy lại được */
   // Lịch: tự mở hồ sơ theo khung giờ hoặc theo Google Sheet.
   schedSave: (e: ScheduleEdit, id?: string) => { sched.save(e, id); }, schedDelete: (id: string) => sched.remove(id), schedNow: (id: string) => sched.runNow(id), schedPause: (on: boolean) => sched.setPaused(on), schedLimits: (l: Limits) => sched.setLimits(l), schedClear: () => sched.clearWaiting(),
+  copyIds: (ids: string[]) => { const all = new Map(svc.store.profiles().map((p) => [p.id, p])); clipboard.writeText(ids.flatMap((i) => all.get(i) ?? []).map(refText).join('\n')); },
   sheetScript: () => { clipboard.writeText(sched.sheetScript()); }, sheetSet: (url: string) => sched.setSheet(url), sheetSync: () => sched.sync(), schedOut: () => { const d = join(DATA, 'automation', 'lich'); mkdirSync(d, { recursive: true }); return shell.openPath(d); },
   // Tiện ích tải từ cửa hàng Chrome.
   extAdd: (link: string) => exts.add(link), extCheck: (id: string) => exts.check(id), extUpdate: (id: string, accept: boolean) => exts.update(id, accept), extAssign: (id: string, ids: string[]) => exts.assign(id, ids),

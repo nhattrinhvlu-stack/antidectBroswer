@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { Auto, Child, RunItem } from './auto.ts';
 import { isNord } from './proxy.ts';
+import { findProfiles } from './ref.ts';
 import type { Service } from './service.ts';
 import { appsScript, SHEET_URL, syncSheet, type SheetLog, type SheetRow, type SheetStatus, type SheetUpdate } from './sheet.ts';
 import type { Profile } from './types.ts';
@@ -16,6 +17,8 @@ export type JobState = 'waiting' | 'running' | 'done' | 'error' | 'review' | 'mi
 export interface Job { id: number; key: string; scheduleId: string; sheetId: string; profileId: string; script: string; input: string; state: JobState; dueAt: number; until: number | null; tries: number; startedAt: number | null; endedAt: number | null; note: string; sent: string; fromT: string; toT: string; h: string }
 /** Một dòng của bảng có cột Ngày: app giữ lại và tới ngày thì xếp việc. nextAt là lúc mở khung giờ kế tiếp; null là không còn lần nào. */
 interface Dated { id: string; h: string; profileId: string; script: string; input: string; date: string; fromT: string; toT: string; repeat: number; nextAt: number | null; rev: number; sent: number }
+/** Mỗi máy đồng bộ 60 giây một lần: hai lượt rưỡi là đủ cho máy có hồ sơ nhận dòng. */
+const FOREIGN_MS = 150_000;
 export interface Limits { maxOpen: number; maxNord: number; shareIp: boolean }
 
 const HM = /^([01]?\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/, MIN = 6e4, TRIES = 3;
@@ -132,7 +135,7 @@ export class Scheduler {
     const add = this.#db.prepare('INSERT OR IGNORE INTO jobs(key,sheetId,profileId,script,input,state,dueAt,until,endedAt,note,h) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
     this.svc.store.tx(() => { for (const r of due) {
       const w = nextWindow(r.date, r.fromT, r.toT, r.nextAt!)!, late = w.end <= now;
-      add.run(r.repeat ? `lap|${r.id}|${w.start}` : `ngay|${r.id}|${w.start}|${r.rev}`, r.id, r.profileId, r.script, r.input, late ? 'missed' : 'waiting', w.start, w.end, late ? now : null, late ? `App không chạy trong khung giờ ${clock(w.start)}` : '', r.h);
+      add.run(r.repeat ? `lap|${r.id}|${w.start}` : `ngay|${r.id}|${w.start}|${r.rev}`, r.id, r.profileId, r.script, r.input, late ? 'missed' : 'waiting', now, w.end, late ? now : null, late ? `App không chạy trong khung giờ ${clock(w.start)}` : '', r.h);
       if (r.repeat) this.#db.prepare('UPDATE sheetrows SET nextAt=?, sent=0 WHERE id=?').run(nextWindow(r.date, r.fromT, r.toT, Math.max(w.end, late ? now : 0))?.start ?? null, r.id); else this.#db.prepare('DELETE FROM sheetrows WHERE id=?').run(r.id);
     } });
     this.onChange();
@@ -229,11 +232,15 @@ export class Scheduler {
         }
       });
       const rows = a.rows.filter((r) => !ups.has(r.id)); if (changed.length) { const want = new Set(changed.slice(0, 500)), b = await this.#sync(url, key, [], { want: [...want] }); rows.push(...b.rows.filter((r) => want.has(r.id))); }
-      this.svc.store.tx(() => { for (const r of rows) { const e = this.#take(r); if (e) more.push({ id: r.id, status: 'Lỗi', note: e, next: '' }); else took++; } });
+      // Nhiều máy có thể đọc chung một bảng: hồ sơ không có ở đây thì chờ máy khác nhận trước, quá hạn mới báo lỗi.
+      const own = this.svc.store.profiles(), fresh = new Set(a.rows.map((r) => r.id)), seen = this.#foreign; this.#foreign = new Map();
+      const mine = rows.filter((r) => { if (!fresh.has(r.id) || findProfiles(own, r.profile).length) return true; const k = r.id + '|' + r.h, t = seen.get(k) ?? this.now(); if (this.now() - t >= FOREIGN_MS) return true; this.#foreign.set(k, t); return false; });
+      this.svc.store.tx(() => { for (const r of mine) { const e = this.#take(r); if (e) more.push({ id: r.id, status: 'Lỗi', note: e, next: '' }); else took++; } });
       if (more.length) await this.#sync(url, key, more);
       this.sheetOld = a.old; this.sheetError = ''; this.sheetAt = this.now(); if (took) this.#soon();
     } catch (e) { this.sheetError = (e as Error).message; throw e; } finally { this.onChange(); }
   }
+  #foreign = new Map<string, number>();
   /** Quên một dòng của bảng cùng các việc chưa chạy của nó. Việc đang chạy vẫn chạy nốt. */
   #drop(id: string) { this.#db.prepare('DELETE FROM sheetrows WHERE id=?').run(id); this.#db.prepare("DELETE FROM jobs WHERE sheetId=? AND state='waiting'").run(id); }
   /** Ghi "Đã nhận" sớm thay vì chờ 60 giây. */
@@ -244,8 +251,8 @@ export class Scheduler {
     if (row && row.h === r.h) { db.prepare('UPDATE sheetrows SET sent=0 WHERE id=?').run(r.id); return ''; }
     if (last && (last.state === 'running' || (last.state === 'waiting' && last.h === r.h))) { db.prepare("UPDATE jobs SET sent='', h=? WHERE id=?").run(r.h, last.id); return ''; }
     this.#drop(r.id);
-    const same = this.svc.store.profiles().filter((p) => p.name.trim().toLowerCase() === r.profile.toLowerCase() || p.id === r.profile);
-    if (!same.length) return `Không có hồ sơ tên "${r.profile}"`; if (same.length > 1) return `Có ${same.length} hồ sơ cùng tên "${r.profile}". Hãy đổi tên cho khác nhau`;
+    const same = findProfiles(this.svc.store.profiles(), r.profile);
+    if (!same.length) return `Không có hồ sơ "${r.profile}" trên máy này. Nếu hồ sơ nằm ở máy khác, hãy mở app trên máy đó rồi xóa ô Trạng thái`; if (same.length > 1) return `Có ${same.length} hồ sơ khớp "${r.profile}". Hãy bấm Chép ID trong app rồi dán ID vào ô Hồ sơ`;
     if (!r.script) return 'Chưa ghi kịch bản'; const low = r.script.toLowerCase(), sc = this.auto.list().filter((s) => [s.file, s.file.replace(/\.mjs$/i, ''), s.name].some((n) => n.toLowerCase() === low));
     if (sc.length !== 1) return sc.length ? `Có ${sc.length} kịch bản cùng tên "${r.script}". Hãy ghi tên file` : `Không có kịch bản "${r.script}"`;
     if (!!r.from !== !!r.to) return 'Phải ghi cả Từ giờ và Đến giờ, hoặc bỏ trống cả hai';
