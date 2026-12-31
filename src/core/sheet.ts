@@ -1,8 +1,8 @@
 // Nối Google Sheet qua một Apps Script do người dùng gắn vào chính bảng tính của họ. App không cần đăng nhập Google.
 export type SheetStatus = 'Đã nhận' | 'Đang chạy' | 'Đã xong' | 'Lỗi' | 'Cần xem lại' | 'Lỡ hẹn' | 'Đã hẹn' | 'Đang lặp' | 'Đã dừng';
-export interface SheetRow { id: string; h: string; profile: string; script: string; task: string; date: string; from: string; to: string }
+export interface SheetRow { id: string; h: string; profile: string; script: string; task: string; date: string; from: string; to: string; /** Link cuộc trò chuyện để nhắn tiếp. Chỉ có khi nối bằng đăng nhập Google. */ chat?: string }
 /** Ô nào không gửi thì bảng giữ nguyên chữ cũ. */
-export interface SheetUpdate { id: string; status: SheetStatus; startedAt?: string; endedAt?: string; note?: string; next?: string }
+export interface SheetUpdate { id: string; status: SheetStatus; startedAt?: string; endedAt?: string; note?: string; next?: string; chat?: string }
 /** Một lượt đã kết thúc, ghi thêm vào trang Nhật ký. id trùng thì bảng bỏ qua. */
 export interface SheetLog { id: string; profile: string; script: string; task: string; status: SheetStatus; startedAt: string; endedAt: string; note: string }
 /** live: các dòng app đang giữ (mã và dấu nội dung); stop: các dòng người dùng ghi Dừng. old: bảng còn dùng Apps Script bản cũ. */

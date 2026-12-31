@@ -10,7 +10,7 @@ export interface GoogleLink { refresh: string; email: string; id: string; title:
 export interface SyncOpts { logs?: SheetLog[]; want?: string[]; /** Dòng giao từ app, thêm vào cuối trang Lịch. Mã đã có trên bảng thì bỏ qua. */ add?: SheetRow[]; own: (profile: string) => boolean; machine: string }
 export const HOSTS = { auth: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', sheets: 'https://sheets.googleapis.com/v4/spreadsheets', drive: 'https://www.googleapis.com/drive/v3' };
 const SCOPE = 'https://www.googleapis.com/auth/drive.file', TAB = 'Lịch', LOG = 'Nhật ký';
-const COLS = ['Mã', 'Hồ sơ', 'Kịch bản', 'Việc', 'Ngày', 'Từ giờ', 'Đến giờ', 'Trạng thái', 'Bắt đầu', 'Kết thúc', 'Ghi chú', 'Lần kế tiếp', 'Máy'], LOGS = ['Mã lượt', 'Hồ sơ', 'Kịch bản', 'Việc', 'Trạng thái', 'Bắt đầu', 'Kết thúc', 'Kết quả'];
+const COLS = ['Mã', 'Hồ sơ', 'Kịch bản', 'Việc', 'Ngày', 'Từ giờ', 'Đến giờ', 'Trạng thái', 'Bắt đầu', 'Kết thúc', 'Ghi chú', 'Lần kế tiếp', 'Máy', 'Cuộc trò chuyện'], LOGS = ['Mã lượt', 'Hồ sơ', 'Kịch bản', 'Việc', 'Trạng thái', 'Bắt đầu', 'Kết thúc', 'Kết quả'];
 const ACTIVE = ['Đã nhận', 'Đang chạy', 'Đã hẹn', 'Đang lặp'], b64 = (b: Buffer) => b.toString('base64url'), wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Đọc file JSON tải từ Google Cloud (loại Ứng dụng dành cho máy tính). */
@@ -20,8 +20,8 @@ export function parseClient(text: string): GoogleClient {
   const c = j?.installed; if (!c || !/^[\w-]+\.apps\.googleusercontent\.com$/.test(String(c.client_id))) throw new Error('File này không có mã ứng dụng Google. Hãy tải file JSON của mã loại Desktop app.');
   return { id: c.client_id, secret: String(c.client_secret ?? '') };
 }
-/** Giống hệt hash_ trong Apps Script: đổi cách nối thì việc cũ không bị coi là dòng mới. */
-export const hash = (r: string[]) => { const t = [r[1]!.trim(), r[2]!.trim(), r[3], r[4]!.trim(), r[5]!.trim(), r[6]!.trim()].join('\u0001'); let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36) + '.' + t.length; };
+/** Giống hệt hash_ trong Apps Script: đổi cách nối thì việc cũ không bị coi là dòng mới. Có link cuộc trò chuyện mới tính thêm cột đó. */
+export const hash = (r: string[]) => { const t = [r[1]!.trim(), r[2]!.trim(), r[3], r[4]!.trim(), r[5]!.trim(), r[6]!.trim(), ...(r[13]?.trim() ? [r[13].trim()] : [])].join('\u0001'); let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36) + '.' + t.length; };
 class ApiError extends Error { code: number; constructor(m: string, code: number) { super(m); this.code = code; } }
 const page = (title: string, text: string) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:18px system-ui;max-width:32em;margin:18vh auto;padding:0 1em"><h1 style="font-size:1.4em">${title}</h1><p>${text}</p>`;
 
@@ -84,14 +84,14 @@ export class Google {
     const base = `${this.hosts.sheets}/${id}`, meta = () => this.#api(refresh, 'GET', base + '?fields=' + encodeURIComponent('properties.title,sheets.properties(sheetId,title,gridProperties(columnCount))'));
     const find = (m: any, t: string) => (m.sheets ?? []).map((s: any) => s.properties).find((s: any) => s.title === t); let m = await meta();
     const miss = [TAB, LOG].filter((t) => !find(m, t)); if (miss.length) { await this.#api(refresh, 'POST', base + ':batchUpdate', { requests: miss.map((title) => ({ addSheet: { properties: { title } } })) }, true); m = await meta(); }
-    const tab = find(m, TAB), log = find(m, LOG), head = await this.#api(refresh, 'GET', `${base}/values:batchGet?ranges=${encodeURIComponent(`'${TAB}'!A1:M1`)}&ranges=${encodeURIComponent(`'${LOG}'!A1:H1`)}`), h: string[] = head.valueRanges?.[0]?.values?.[0] ?? [], g: string[] = head.valueRanges?.[1]?.values?.[0] ?? [];
+    const tab = find(m, TAB), log = find(m, LOG), wide = Math.min(tab.gridProperties?.columnCount ?? 26, COLS.length), head = await this.#api(refresh, 'GET', `${base}/values:batchGet?ranges=${encodeURIComponent(`'${TAB}'!A1:${String.fromCharCode(64 + wide)}1`)}&ranges=${encodeURIComponent(`'${LOG}'!A1:H1`)}`), h: string[] = head.valueRanges?.[0]?.values?.[0] ?? [], g: string[] = head.valueRanges?.[1]?.values?.[0] ?? [];
     if (h.length && h[1] !== COLS[1]) throw new Error(`Trang ${TAB} của bảng này đang chứa dữ liệu khác. Hãy đổi tên trang đó rồi nối lại.`);
     const req: any[] = [], data: any[] = [], text = (sheetId: number, from: number, to: number) => ({ repeatCell: { range: { sheetId, startColumnIndex: from, endColumnIndex: to }, cell: { userEnteredFormat: { numberFormat: { type: 'TEXT' } } }, fields: 'userEnteredFormat.numberFormat' } });
     const look = (sheetId: number, n: number) => [{ repeatCell: { range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: n }, cell: { userEnteredFormat: { textFormat: { bold: true } } }, fields: 'userEnteredFormat.textFormat.bold' } }, { updateSheetProperties: { properties: { sheetId, gridProperties: { frozenRowCount: 1 } }, fields: 'gridProperties.frozenRowCount' } }];
     const old = h[4] === 'Từ giờ', cols = (tab.gridProperties?.columnCount ?? 26) + (old ? 1 : 0); if (old) req.push({ insertDimension: { range: { sheetId: tab.sheetId, dimension: 'COLUMNS', startIndex: 4, endIndex: 5 }, inheritFromBefore: true } });
     if (cols < COLS.length) req.push({ appendDimension: { sheetId: tab.sheetId, dimension: 'COLUMNS', length: COLS.length - cols } }); if (!h.length) req.push(text(tab.sheetId, 0, COLS.length), ...look(tab.sheetId, COLS.length)); else if (old) req.push(text(tab.sheetId, 4, 5)); if (!g.length) req.push(text(log.sheetId, 0, LOGS.length), ...look(log.sheetId, LOGS.length));
     if (req.length) await this.#api(refresh, 'POST', base + ':batchUpdate', { requests: req }, true);
-    const last = h[old ? 11 : 12] ?? ''; if (!h.length || old) data.push({ range: `'${TAB}'!A1:L1`, values: [COLS.slice(0, 12)] }); if (!last) data.push({ range: `'${TAB}'!M1`, values: [[COLS[12]]] }); if (!g.length) data.push({ range: `'${LOG}'!A1:H1`, values: [LOGS] });
+    const last = h[old ? 11 : 12] ?? '', chat = h[old ? 12 : 13] ?? ''; if (!h.length || old) data.push({ range: `'${TAB}'!A1:L1`, values: [COLS.slice(0, 12)] }); if (!last) data.push({ range: `'${TAB}'!M1`, values: [[COLS[12]]] }); if (!chat) data.push({ range: `'${TAB}'!N1`, values: [[COLS[13]]] }); if (!g.length) data.push({ range: `'${LOG}'!A1:H1`, values: [LOGS] });
     if (data.length) await this.#write(refresh, base, data); this.#ready = id; this.#tab = tab.sheetId; this.#unsure = true; return String(m.properties?.title ?? 'Bảng tính');
   }
   #write(refresh: string, base: string, data: unknown[]) { return this.#api(refresh, 'POST', base + '/values:batchUpdate', { valueInputOption: 'RAW', data }); }
@@ -108,18 +108,18 @@ export class Google {
       if (o.add?.length) {
         // appendCells ghi sau dòng cuối có chữ và không đẩy dòng nào, nên máy khác đang ghi theo số dòng vẫn đúng chỗ.
         const have = new Set((await get(`'${TAB}'!A2:A`)).map((r) => r[0])), cell = (v: string) => ({ userEnteredFormat: { numberFormat: { type: 'TEXT' } }, ...(v ? { userEnteredValue: { stringValue: v } } : {}) });
-        const rows = o.add.filter((r) => !have.has(r.id)).map((r) => ({ values: [r.id, r.profile, r.script, r.task, r.date, r.from, r.to, 'Đã nhận', '', '', '', '', o.machine].map(cell) }));
+        const rows = o.add.filter((r) => !have.has(r.id)).map((r) => ({ values: [r.id, r.profile, r.script, r.task, r.date, r.from, r.to, 'Đã nhận', '', '', '', '', o.machine, r.chat ?? ''].map(cell) }));
         if (rows.length) await this.#api(l.refresh, 'POST', base + ':batchUpdate', { requests: [{ appendCells: { sheetId: this.#tab, rows, fields: 'userEnteredValue,userEnteredFormat.numberFormat' } }] }, true);
       }
-      const [head = [], ...body] = await get(`'${TAB}'!A1:M`); if (head[1] !== COLS[1] || head[4] !== COLS[4]) { if (again) throw new Error(`Dòng tiêu đề của trang ${TAB} đã bị sửa. Hãy trả lại tên cột: ${COLS.slice(0, 12).join(', ')}.`); await this.#ensure(l.refresh, l.id); return await this.sync(l, updates, { ...o, logs: [] }, true); }
-      const rows = body.map((r) => Array.from({ length: 13 }, (_, i) => r[i] ?? '')), byId = new Map<string, number>(), data: any[] = [], where = head[12] === COLS[12]; rows.forEach((r, i) => { if (r[0] && !byId.has(r[0])) byId.set(r[0], i); });
+      const [head = [], ...body] = await get(`'${TAB}'!A1:N`); if (head[1] !== COLS[1] || head[4] !== COLS[4]) { if (again) throw new Error(`Dòng tiêu đề của trang ${TAB} đã bị sửa. Hãy trả lại tên cột: ${COLS.slice(0, 12).join(', ')}.`); await this.#ensure(l.refresh, l.id); return await this.sync(l, updates, { ...o, logs: [] }, true); }
+      const rows = body.map((r) => Array.from({ length: 14 }, (_, i) => (i === 13 && head[13] !== COLS[13] ? '' : r[i] ?? ''))), byId = new Map<string, number>(), data: any[] = [], where = head[12] === COLS[12]; rows.forEach((r, i) => { if (r[0] && !byId.has(r[0])) byId.set(r[0], i); });
       const stopped = (r: string[]) => /^dừng$/i.test(r[7]!.normalize('NFC').trim()), noId = (r: string[], i: number) => !r[0] || byId.get(r[0]) !== i, setId = (r: string[], i: number) => { r[0] = randomUUID(); byId.set(r[0], i); data.push({ range: `'${TAB}'!A${i + 2}`, values: [[r[0]]] }); };
       for (const u of updates) {
         let i = byId.get(u.id); if (i === undefined && u.id.startsWith('tam:')) { i = rows.findIndex((r, k) => r[1]!.trim() && !r[7]!.trim() && noId(r, k) && 'tam:' + hash(r) === u.id); if (i < 0) continue; setId(rows[i]!, i); } if (i === undefined) continue;
         const r = rows[i]!; if (stopped(r) && ACTIVE.includes(u.status)) continue; r[7] = u.status; const v = (s: string | undefined) => s ?? null; // null: Google giữ nguyên ô đó
-        data.push({ range: `'${TAB}'!H${i + 2}:${where ? 'M' : 'L'}${i + 2}`, values: [[u.status, v(u.startedAt), v(u.endedAt), v(u.note), v(u.next), ...(where ? [o.machine] : [])]] });
+        data.push({ range: `'${TAB}'!H${i + 2}:${where ? 'M' : 'L'}${i + 2}`, values: [[u.status, v(u.startedAt), v(u.endedAt), v(u.note), v(u.next), ...(where ? [o.machine] : [])]] }); if (u.chat && head[13] === COLS[13] && r[13] !== u.chat) data.push({ range: `'${TAB}'!N${i + 2}`, values: [[r[13] = u.chat]] });
       }
-      const list: SheetRow[] = [], live: [string, string][] = [], stop: string[] = [], want = new Set(o.want ?? []), full = (r: string[], id = r[0]!): SheetRow => ({ id, h: hash(r), profile: r[1]!.trim(), script: r[2]!.trim(), task: r[3]!, date: r[4]!.trim(), from: r[5]!.trim(), to: r[6]!.trim() });
+      const list: SheetRow[] = [], live: [string, string][] = [], stop: string[] = [], want = new Set(o.want ?? []), full = (r: string[], id = r[0]!): SheetRow => ({ id, h: hash(r), profile: r[1]!.trim(), script: r[2]!.trim(), task: r[3]!, date: r[4]!.trim(), from: r[5]!.trim(), to: r[6]!.trim(), chat: r[13]!.trim() });
       rows.forEach((r, i) => {
         if (!r[1]!.trim()) return;
         if (r[7]!.trim()) { if (noId(r, i)) return; if (stopped(r)) stop.push(r[0]!); else if (ACTIVE.includes(r[7]!.trim())) { live.push([r[0]!, hash(r)]); if (want.has(r[0]!)) list.push(full(r)); } return; }

@@ -99,7 +99,7 @@ export async function startApi(svc: Service, port: number, token: string, x?: { 
         }
         case 'GET schedules': case 'POST schedules': case 'PATCH schedules/:id': case 'DELETE schedules/:id': case 'POST schedules/:id/run': case 'GET jobs': case 'POST schedules-pause': case 'POST sheet-sync': {
           const s = x?.sched; if (!s) return send(404, { error: 'Bản này không có phần lịch' }); const F = ['name', 'script', 'profiles', 'input', 'from', 'to', 'days', 'everyMin', 'timeoutMin', 'enabled'];
-          const job = (j: Job) => ({ id: j.id, scheduleId: j.scheduleId || null, fromSheet: !!j.sheetId, profileId: j.profileId, script: j.script, state: j.state, tries: j.tries, startedAt: j.startedAt, endedAt: j.endedAt, note: j.note });
+          const job = (j: Job) => ({ id: j.id, scheduleId: j.scheduleId || null, fromSheet: !!j.sheetId, profileId: j.profileId, script: j.script, state: j.state, tries: j.tries, startedAt: j.startedAt, endedAt: j.endedAt, note: j.note, chat: j.chat || null });
           if (route === 'GET schedules') return send(200, { paused: s.paused(), limits: s.limits(), counts: s.counts(), schedules: s.list() });
           if (route === 'GET jobs') return send(200, s.jobs(1000).map(job));
           if (route === 'POST schedules') { known(body, F); return send(201, s.save({ input: {}, days: [0, 1, 2, 3, 4, 5, 6], everyMin: 0, timeoutMin: 30, enabled: true, ...body })); }
