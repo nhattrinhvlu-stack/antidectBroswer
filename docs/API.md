@@ -86,7 +86,7 @@ App phải đang mở. Mỗi hồ sơ trong lịch chạy kịch bản một l�
 | `POST /schedules-pause` | `{"paused": true}`: không mở thêm hồ sơ mới; việc đang chạy chạy nốt |
 | `POST /sheet-sync` | Đồng bộ Google Sheet ngay |
 
-Cột Hồ sơ nhận ID ngắn chép từ app (`#a1b2c3d4`, phía sau ghi gì cũng được), ID đầy đủ hoặc tên. Nhiều máy có thể đọc chung một bảng: máy không có hồ sơ để dòng đó cho máy khác, sau 150 giây không máy nào nhận mới báo lỗi.
+Cột Hồ sơ nhận ID ngắn chép từ app (`#a1b2c3d4`, phía sau ghi gì cũng được), ID đầy đủ hoặc tên. Nhiều máy có thể đọc chung một bảng: máy không có hồ sơ để dòng đó cho máy khác, sau 150 giây không máy nào nhận mới báo lỗi. Dòng ghi tay thiếu Kịch bản hoặc Việc thì app chờ; ghi đủ rồi phải để yên khoảng một phút mới được nhận (`POST /sheet-sync` hoặc nút Đồng bộ ngay thì khỏi chờ). Khung **Giao việc** ở mục Lịch ghi sẵn dòng vào bảng và chạy ngay, hoặc lưu nháp để chạy sau.
 
 Nối Google Sheet: mục Lịch, bấm **Đăng nhập Google và chọn bảng** (hoặc **Tạo bảng mới**). Lần đầu trên mỗi máy, app hỏi file mã ứng dụng: file JSON loại Desktop app tạo ở Google Cloud, đã bật Google Sheets API, Google Drive API và Google Picker API. App chỉ được dùng bảng bạn chọn hoặc bảng app tạo. Mã ứng dụng còn ở trạng thái Testing thì cứ 7 ngày phải đăng nhập lại, và chỉ email trong danh sách Test users đăng nhập được. Cách nối bằng Apps Script vẫn dùng được. Cột Máy cho biết máy nào đã nhận dòng đó.
 

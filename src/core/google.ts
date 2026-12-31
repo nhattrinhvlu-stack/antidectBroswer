@@ -7,7 +7,7 @@ import type { SheetLog, SheetReply, SheetRow, SheetUpdate } from './sheet.ts';
 
 export interface GoogleClient { id: string; secret: string }
 export interface GoogleLink { refresh: string; email: string; id: string; title: string }
-export interface SyncOpts { logs?: SheetLog[]; want?: string[]; own: (profile: string) => boolean; machine: string }
+export interface SyncOpts { logs?: SheetLog[]; want?: string[]; /** Dòng giao từ app, thêm vào cuối trang Lịch. Mã đã có trên bảng thì bỏ qua. */ add?: SheetRow[]; own: (profile: string) => boolean; machine: string }
 export const HOSTS = { auth: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', sheets: 'https://sheets.googleapis.com/v4/spreadsheets', drive: 'https://www.googleapis.com/drive/v3' };
 const SCOPE = 'https://www.googleapis.com/auth/drive.file', TAB = 'Lịch', LOG = 'Nhật ký';
 const COLS = ['Mã', 'Hồ sơ', 'Kịch bản', 'Việc', 'Ngày', 'Từ giờ', 'Đến giờ', 'Trạng thái', 'Bắt đầu', 'Kết thúc', 'Ghi chú', 'Lần kế tiếp', 'Máy'], LOGS = ['Mã lượt', 'Hồ sơ', 'Kịch bản', 'Việc', 'Trạng thái', 'Bắt đầu', 'Kết thúc', 'Kết quả'];
@@ -21,13 +21,13 @@ export function parseClient(text: string): GoogleClient {
   return { id: c.client_id, secret: String(c.client_secret ?? '') };
 }
 /** Giống hệt hash_ trong Apps Script: đổi cách nối thì việc cũ không bị coi là dòng mới. */
-const hash = (r: string[]) => { const t = [r[1]!.trim(), r[2]!.trim(), r[3], r[4]!.trim(), r[5]!.trim(), r[6]!.trim()].join('\u0001'); let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36) + '.' + t.length; };
+export const hash = (r: string[]) => { const t = [r[1]!.trim(), r[2]!.trim(), r[3], r[4]!.trim(), r[5]!.trim(), r[6]!.trim()].join('\u0001'); let h = 5381; for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h.toString(36) + '.' + t.length; };
 class ApiError extends Error { code: number; constructor(m: string, code: number) { super(m); this.code = code; } }
 const page = (title: string, text: string) => `<!doctype html><meta charset="utf-8"><title>${title}</title><body style="font:18px system-ui;max-width:32em;margin:18vh auto;padding:0 1em"><h1 style="font-size:1.4em">${title}</h1><p>${text}</p>`;
 
 export class Google {
   hosts: typeof HOSTS; client: GoogleClient | null = null;
-  #access = new Map<string, { token: string; until: number }>(); #cancel: (() => void) | null = null; #ready = ''; #unsure = true;
+  #access = new Map<string, { token: string; until: number }>(); #cancel: (() => void) | null = null; #ready = ''; #tab = 0; #unsure = true;
   constructor(hosts = HOSTS) { this.hosts = hosts; }
   get waiting() { return !!this.#cancel; }
   cancel() { this.#cancel?.(); }
@@ -92,7 +92,7 @@ export class Google {
     if (cols < COLS.length) req.push({ appendDimension: { sheetId: tab.sheetId, dimension: 'COLUMNS', length: COLS.length - cols } }); if (!h.length) req.push(text(tab.sheetId, 0, COLS.length), ...look(tab.sheetId, COLS.length)); else if (old) req.push(text(tab.sheetId, 4, 5)); if (!g.length) req.push(text(log.sheetId, 0, LOGS.length), ...look(log.sheetId, LOGS.length));
     if (req.length) await this.#api(refresh, 'POST', base + ':batchUpdate', { requests: req }, true);
     const last = h[old ? 11 : 12] ?? ''; if (!h.length || old) data.push({ range: `'${TAB}'!A1:L1`, values: [COLS.slice(0, 12)] }); if (!last) data.push({ range: `'${TAB}'!M1`, values: [[COLS[12]]] }); if (!g.length) data.push({ range: `'${LOG}'!A1:H1`, values: [LOGS] });
-    if (data.length) await this.#write(refresh, base, data); this.#ready = id; this.#unsure = true; return String(m.properties?.title ?? 'Bảng tính');
+    if (data.length) await this.#write(refresh, base, data); this.#ready = id; this.#tab = tab.sheetId; this.#unsure = true; return String(m.properties?.title ?? 'Bảng tính');
   }
   #write(refresh: string, base: string, data: unknown[]) { return this.#api(refresh, 'POST', base + '/values:batchUpdate', { valueInputOption: 'RAW', data }); }
 
@@ -104,6 +104,12 @@ export class Google {
       if (o.logs?.length) {
         const have = new Set(this.#unsure ? (await get(`'${LOG}'!A2:A`)).map((r) => r[0]) : []), add = o.logs.filter((x) => !have.has(x.id)); this.#unsure = true;
         if (add.length) await this.#api(l.refresh, 'POST', `${base}/values/${encodeURIComponent(`'${LOG}'!A1:H1`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { values: add.map((x) => [x.id, x.profile, x.script, x.task, x.status, x.startedAt, x.endedAt, x.note]) }, true);
+      }
+      if (o.add?.length) {
+        // appendCells ghi sau dòng cuối có chữ và không đẩy dòng nào, nên máy khác đang ghi theo số dòng vẫn đúng chỗ.
+        const have = new Set((await get(`'${TAB}'!A2:A`)).map((r) => r[0])), cell = (v: string) => ({ userEnteredFormat: { numberFormat: { type: 'TEXT' } }, ...(v ? { userEnteredValue: { stringValue: v } } : {}) });
+        const rows = o.add.filter((r) => !have.has(r.id)).map((r) => ({ values: [r.id, r.profile, r.script, r.task, r.date, r.from, r.to, 'Đã nhận', '', '', '', '', o.machine].map(cell) }));
+        if (rows.length) await this.#api(l.refresh, 'POST', base + ':batchUpdate', { requests: [{ appendCells: { sheetId: this.#tab, rows, fields: 'userEnteredValue,userEnteredFormat.numberFormat' } }] }, true);
       }
       const [head = [], ...body] = await get(`'${TAB}'!A1:M`); if (head[1] !== COLS[1] || head[4] !== COLS[4]) { if (again) throw new Error(`Dòng tiêu đề của trang ${TAB} đã bị sửa. Hãy trả lại tên cột: ${COLS.slice(0, 12).join(', ')}.`); await this.#ensure(l.refresh, l.id); return await this.sync(l, updates, { ...o, logs: [] }, true); }
       const rows = body.map((r) => Array.from({ length: 13 }, (_, i) => r[i] ?? '')), byId = new Map<string, number>(), data: any[] = [], where = head[12] === COLS[12]; rows.forEach((r, i) => { if (r[0] && !byId.has(r[0])) byId.set(r[0], i); });
@@ -120,6 +126,6 @@ export class Google {
         if (list.length >= 500) return; if (!noId(r, i)) list.push(full(r)); else if (o.own(r[1]!)) { setId(r, i); list.push(full(r)); } else list.push(full(r, 'tam:' + hash(r)));
       });
       if (data.length) await this.#write(l.refresh, base, data); this.#unsure = false; return { rows: list, live, stop, old: false };
-    } catch (e) { if (again || !(e instanceof ApiError) || e.code !== 400 || !/Unable to parse range/i.test(e.message)) throw e; await this.#ensure(l.refresh, l.id); return this.sync(l, updates, o, true); }
+    } catch (e) { if (again || !(e instanceof ApiError) || e.code !== 400 || !/Unable to parse range|No grid with id/i.test(e.message)) throw e; await this.#ensure(l.refresh, l.id); return this.sync(l, updates, o, true); }
   }
 }

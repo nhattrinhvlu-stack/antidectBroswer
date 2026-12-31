@@ -55,3 +55,33 @@ test('Google bận hoặc hết hạn mã: thử lại, không làm mất hay tr
     r.profile('A'); r.s.setGoogleClient(JSON.stringify(CLIENT)); await r.s.googleConnect(false, f.browser); let n = 0; f.st.fail.push((m, u) => (m === 'GET' && u.includes('/values/') && n++ < 1 ? [429, { error: { message: 'Quota' } }] : null)); await r.s.sync(); assert.equal(n, 2); f.st.fail[0] = (() => { let k = 0; return () => (k++ < 1 ? [401, { error: { message: 'hết hạn' } }] : null); })(); await r.s.sync(); f.st.fail[0] = () => [403, { error: { message: 'Google Sheets API has not been used in project 1 before or it is disabled' } }]; await assert.rejects(r.s.sync(), /Chưa bật Google Sheets API/);
   } finally { await r.done(); f.close(); }
 });
+test('giao việc từ app: chạy ngay không chờ mạng, ghi đúng một dòng cuối bảng, nháp, việc hẹn ngày', async () => {
+  const f = await fakeGoogle(), r = rig(f, 'MAY-A'); try {
+    const a = r.profile('A'), b = r.profile('B b'), s = r.s, e = (o: object = {}) => ({ profiles: [a.id], script: 'giao-viec-muse.mjs', task: ' việc 1\nxuống dòng ', date: '', from: '', to: '', ...o });
+    assert.throws(() => s.giveTask(e(), true), /đăng nhập Google/); f.book('b', 'Bảng'); f.st.pick = 'b'; s.setGoogleClient(JSON.stringify(CLIENT)); await s.googleConnect(true, f.browser); const g = f.tab('b', 'Lịch');
+    g.push([]); add(g, 'x', 'y', 'z', '', '', '', 'Nháp'); const n0 = g.length; // dòng trống ở giữa và dòng nháp ghi tay: không được đụng
+    assert.throws(() => s.giveTask(e({ profiles: [] }), true), /ít nhất một hồ sơ/); assert.throws(() => s.giveTask(e({ task: '  ' }), false), /ghi việc/); assert.throws(() => s.giveTask(e({ date: '01/01/2020' }), false), /đã qua/); assert.throws(() => s.giveTask(e({ profiles: [a.id, b.id], from: '08:00' }), true), /cả Từ giờ/); assert.equal(s.drafts().length, 0, 'sai thì không lưu dòng nào'); assert.equal(s.jobs().length, 0);
+    // Giao lúc đứt mạng: vẫn chạy, có mạng lại thì ghi bù đúng một dòng dù Google đã nhận mà app không biết.
+    let cut = true;
+    f.st.fail.push((m, u) => (cut && m === 'GET' && u.endsWith('A1:M') ? [400, { error: { message: 'đứt' } }] : null)); assert.equal(s.giveTask(e(), true), 1); s.tick(); assert.deepEqual(r.log, ['việc 1\nxuống dòng']); await assert.rejects(s.sync(), /đứt/); assert.equal(g.length, n0 + 1); cut = false; await s.sync(); assert.equal(g.length, n0 + 1, 'không ghi trùng');
+    const row = g[n0]!; assert.equal(row[1], refText(a)); assert.equal(row[2], 'giao-viec-muse'); assert.equal(row[7], 'Đang chạy'); assert.equal(row[12], 'MAY-A');
+    // Cùng hồ sơ thì xếp hàng, đúng thứ tự giao.
+    s.giveTask(e({ task: 'việc 2' }), true); s.giveTask(e({ task: 'việc 3' }), true); await s.sync(); s.tick(); assert.equal(r.log.length, 1); await r.end(a.id); s.tick(); await wait(); assert.equal(r.log[1], 'việc 2'); await r.end(a.id); s.tick(); await wait(); assert.equal(r.log[2], 'việc 3'); await r.end(a.id); await s.sync(); assert.deepEqual(g.slice(n0).map((x) => x[7]), ['Đã xong', 'Đã xong', 'Đã xong']); assert.equal(g[n0]![10], '=kq'); assert.equal(f.tab('b', 'Nhật ký').length, 4);
+    // Nháp: không chạy, không lên bảng; sửa, xóa, rồi chạy tất cả.
+    assert.equal(s.giveTask(e({ profiles: [a.id, b.id], task: 'nháp' }), false), 2); s.giveTask(e({ task: 'bỏ' }), false); s.giveTask(e({ task: 'hẹn', date: '31/12/2026', from: '08:00', to: '10:00' }), false); await s.sync(); s.tick(); assert.equal(r.log.length, 3); assert.equal(g.length, n0 + 3);
+    let d = s.drafts(); assert.equal(d.length, 4); s.giveTask(e({ profiles: [b.id], task: 'nháp đã sửa' }), false, d[1]!.id); s.removeDraft(d[2]!.id); s.giveTask(e({ task: 'sắp qua', date: '30/12/2026', from: '08:00', to: '10:00' }), false); r.set(at(11)); const run = s.runDrafts(); assert.equal(run.n, 3); assert.match(run.errors[0]!, /đã qua/); assert.equal(s.drafts()[0]!.task, 'sắp qua');
+    assert.throws(() => s.giveTask(e(), false, d[1]!.id), /đã được chạy/); await s.sync(); await s.sync(); assert.equal(g.length, n0 + 6); assert.deepEqual(g.slice(n0 + 3).map((x) => [x[3], x[7]]), [['nháp', 'Đã nhận'], ['nháp đã sửa', 'Đã nhận'], ['hẹn', 'Đã hẹn']]); assert.equal(g.at(-1)![11], '2026-12-31 08:00');
+    // Dừng trên bảng vẫn có tác dụng với việc giao từ app; khởi động lại không giao lại.
+    g[n0 + 4]![7] = 'Dừng'; await s.sync(); await s.sync(); assert.equal(g[n0 + 4]![7], 'Đã dừng'); const s2 = r.make(); await s2.sync(); assert.equal(g.length, n0 + 6); s2.tick(); await wait(); assert.equal(r.log[3], 'nháp'); await r.end(a.id); s2.tick(); await wait(); assert.equal(r.log.length, 4); r.set(at(8, 1, 31)); s2.tick(); await wait(); assert.equal(r.log[4], 'hẹn'); await r.end(a.id);
+    assert.deepEqual(g[n0 - 1], ['', 'x', 'y', 'z', '', '', '', 'Nháp']); assert.deepEqual(f.bad, []);
+  } finally { await r.done(); f.close(); }
+});
+test('dòng ghi tay chưa xong thì chờ: thiếu ô, vừa sửa; xóa Trạng thái hoặc bấm Đồng bộ ngay thì không chờ', async () => {
+  const f = await fakeGoogle(), r = rig(f, 'M'); try {
+    r.profile('A'); const s = r.s; f.book('b', 'Bảng'); f.st.pick = 'b'; s.setGoogleClient(JSON.stringify(CLIENT)); await s.googleConnect(true, f.browser); const g = f.tab('b', 'Lịch'); let m = 0; const minute = async () => { r.set(at(9, ++m)); await s.sync(false); };
+    const i = add(g, 'A', '', '', '', '', '', ''); await minute(); await minute(); await minute(); assert.equal(g[i]![7], '', 'thiếu kịch bản: chờ, không báo lỗi'); assert.equal(s.sheetPart, 1); g[i]![2] = 'giao-viec-muse'; await minute(); await minute(); await s.sync(); assert.equal(g[i]![7], '', 'thiếu việc: chờ, kể cả khi bấm đồng bộ'); assert.equal(s.jobs().length, 0);
+    g[i]![3] = 'viết nửa'; await minute(); assert.equal(g[i]![7], ''); assert.equal(s.sheetPart, 0); g[i]![3] = 'viết nửa câu còn lại'; await minute(); assert.equal(g[i]![7], '', 'còn đang sửa'); assert.equal(s.jobs().length, 0); await minute(); await s.sync(false); assert.equal(g[i]![7], 'Đã nhận'); s.tick(); await wait(); assert.deepEqual(r.log, ['viết nửa câu còn lại']); await r.end([...r.open.keys()][0]!); await s.sync(false); assert.equal(g[i]![7], 'Đã xong');
+    g[i]![7] = ''; await s.sync(false); await s.sync(false); assert.equal(g[i]![7], 'Đã nhận', 'chạy lại việc cũ thì không chờ');
+    g[i]![7] = ''; g[i]![3] = 'đang viết lại'; await s.sync(false); assert.equal(s.jobs().filter((j) => j.state === 'waiting').length, 0, 'không được chạy nội dung cũ khi đang sửa'); await s.sync(); await s.sync(); assert.equal(g[i]![7], 'Đã nhận', 'Đồng bộ ngay thì nhận luôn'); s.tick(); await wait(); assert.equal(r.log[1], 'đang viết lại'); await r.end([...r.open.keys()][0]!); assert.deepEqual(f.bad, []);
+  } finally { await r.done(); f.close(); }
+});
