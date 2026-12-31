@@ -1,3 +1,4 @@
+import { Extensions } from './core/extensions.ts';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerSaveBlocker, safeStorage, screen, session, shell, utilityProcess } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -32,7 +33,7 @@ const DATA = dataDir(); mkdirSync(join(DATA, 'app'), { recursive: true }); app.s
 if (!app.requestSingleInstanceLock()) app.exit(0);
 
 let mcp: McpHost | null = null;
-let win: BrowserWindow | null = null, svc: Service, auto: Auto, sched: Scheduler, api: Server | null = null, apiError = '', installing: { version: string; ratio: number } | null = null, quitting = false;
+let win: BrowserWindow | null = null, svc: Service, auto: Auto, sched: Scheduler, exts: Extensions, api: Server | null = null, apiError = '', installing: { version: string; ratio: number } | null = null, quitting = false;
 const push = (() => { let t: NodeJS.Timeout | null = null; return () => { t ??= setTimeout(() => { t = null; win?.webContents.send('changed'); }, 60); }; })();
 
 async function setApi(on: boolean) {
@@ -75,7 +76,7 @@ async function installUpdate() {
   } catch (e) { updating = null; push(); throw e; }
 }
 const methods = {
-  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), kiot: svc.kiotMap(), rtcIp: svc.rtcIp(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, api: { on: !!api, error: apiError, port: 35111, mcpScripts: !!svc.store.setting('mcpScripts') }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) }, sched: { list: sched.list(), jobs: sched.jobs(100).map(({ id, scheduleId, sheetId, profileId, script, state, note, startedAt, endedAt }) => ({ id, scheduleId, sheet: !!sheetId, profileId, script, state, note: note.slice(0, 300), startedAt, endedAt })), counts: sched.counts(), limits: sched.limits(), paused: sched.paused(), sheet: { on: !!sched.sheet().url, error: sched.sheetError, at: sched.sheetAt, old: sched.sheetOld, dated: sched.dated() } } }),
+  state: () => ({ profiles: svc.store.profiles(), trash: svc.store.profiles(true), proxies: svc.store.proxies(), nord: svc.nordSaved(), kiot: svc.kiotMap(), rtcIp: svc.rtcIp(), states: svc.states(), engines: svc.engines.installed(), pinned: PINNED.version, app: { version: app.getVersion(), portable: PORTABLE, found: found && { version: found.version, size: found.size, notes: found.notes }, updating, updated }, installing, exts: exts.list(), api: { on: !!api, error: apiError, port: 35111, mcpScripts: !!svc.store.setting('mcpScripts') }, dataDir: DATA, version: app.getVersion(), auto: { scripts: auto.list(), run: ((r) => r && { ...r, items: r.items.map((i) => ({ ...i, logs: i.logs.slice(-4), result: i.result.slice(0, 300) })) })(auto.current()) }, sched: { list: sched.list(), jobs: sched.jobs(100).map(({ id, scheduleId, sheetId, profileId, script, state, note, startedAt, endedAt }) => ({ id, scheduleId, sheet: !!sheetId, profileId, script, state, note: note.slice(0, 300), startedAt, endedAt })), counts: sched.counts(), limits: sched.limits(), paused: sched.paused(), sheet: { on: !!sched.sheet().url, error: sched.sheetError, at: sched.sheetAt, old: sched.sheetOld, dated: sched.dated() } } }),
   create: (edit: any, count: number, proxyIds?: string[], nord?: string, kiot?: { key: string; region: string }): number | Promise<{ created: number }> | Promise<{ ip: string }> => { if (kiot) return svc.createKiot(edit, kiot.key, kiot.region); if (nord) return svc.createNord(edit, count, nord); if (!proxyIds?.length) return svc.create(edit, count).length; const ps = svc.create(edit, count); ps.forEach((p, i) => svc.update(p.id, { proxyId: proxyIds[i % proxyIds.length]! })); return ps.length; },
   update: async (id: string, edit: any, nord?: string, kiot?: { key: string; region: string }) => { if (kiot) return svc.updateKiot(id, edit, kiot.key, kiot.region); if (nord) return svc.updateNord(id, edit, nord); svc.update(id, edit); return { ip: '' }; }, spreadProxies: (ids: string[]) => svc.spreadProxies(ids), clone: (id: string) => { svc.clone(id); }, trash: (id: string) => svc.trash(id), restore: (id: string) => svc.restore(id),
   purge: async (ids: string[]) => { const r = await dialog.showMessageBox(win!, { type: 'warning', message: `Xóa hẳn ${ids.length} hồ sơ?`, detail: 'Cookie và dữ liệu đăng nhập sẽ mất và không khôi phục được.', buttons: ['Hủy', 'Xóa hẳn'], defaultId: 0, cancelId: 0 }); if (r.response === 1) for (const id of ids) svc.purge(id); },
@@ -99,6 +100,9 @@ const methods = {
   // Lịch: tự mở hồ sơ theo khung giờ hoặc theo Google Sheet.
   schedSave: (e: ScheduleEdit, id?: string) => { sched.save(e, id); }, schedDelete: (id: string) => sched.remove(id), schedNow: (id: string) => sched.runNow(id), schedPause: (on: boolean) => sched.setPaused(on), schedLimits: (l: Limits) => sched.setLimits(l), schedClear: () => sched.clearWaiting(),
   sheetScript: () => { clipboard.writeText(sched.sheetScript()); }, sheetSet: (url: string) => sched.setSheet(url), sheetSync: () => sched.sync(), schedOut: () => { const d = join(DATA, 'automation', 'lich'); mkdirSync(d, { recursive: true }); return shell.openPath(d); },
+  // Tiện ích tải từ cửa hàng Chrome.
+  extAdd: (link: string) => exts.add(link), extCheck: (id: string) => exts.check(id), extUpdate: (id: string, accept: boolean) => exts.update(id, accept), extAssign: (id: string, ids: string[]) => exts.assign(id, ids),
+  extDelete: async (id: string) => { const x = exts.one(id), r = await dialog.showMessageBox(win!, { type: 'warning', message: `Xóa tiện ích ${x.name}?`, detail: `Tiện ích bị gỡ khỏi ${x.profiles} hồ sơ và thư mục của nó vào Thùng rác của Windows.`, buttons: ['Hủy', 'Xóa'], defaultId: 0, cancelId: 0 }); if (r.response === 1) { await shell.trashItem(exts.detach(id)); push(); } },
   pickFolder: async () => { const r = await dialog.showOpenDialog(win!, { properties: ['openDirectory'] }); return r.canceled ? null : r.filePaths[0]; },
 };
 export type Methods = typeof methods;
@@ -106,6 +110,7 @@ export type Methods = typeof methods;
 app.whenReady().then(async () => {
   svc = new Service(DATA, { seal: (s) => safeStorage.encryptString(s).toString('base64'), open: (s) => safeStorage.decryptString(Buffer.from(s, 'base64')) }, { onChange: push, phoneFonts: app.isPackaged ? join(process.resourcesPath, 'android-fonts') : join(app.getAppPath(), 'assets', 'android-fonts') });
   auto = new Auto(svc, DATA, (arg) => { const c = utilityProcess.fork(join(__dirname, 'runner.cjs'), [arg], { stdio: 'ignore', serviceName: 'Kịch bản Antidetect' }); return { onMessage: (f) => c.on('message', f), onExit: (f) => c.on('exit', f), kill: () => { c.kill(); } }; }, push);
+  exts = new Extensions(svc, DATA);
   // Có lịch đang bật thì giữ máy khỏi ngủ (màn hình vẫn tắt được); hết lịch thì thả ra.
   let awake = -1; const keepAwake = () => { const want = sched.active(); if (want && awake < 0) awake = powerSaveBlocker.start('prevent-app-suspension'); else if (!want && awake >= 0) { powerSaveBlocker.stop(awake); awake = -1; } };
   sched = new Scheduler(svc, auto, { onChange: () => { push(); keepAwake(); } }); keepAwake();
