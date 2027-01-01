@@ -1,5 +1,6 @@
 // Trang giao việc cho Muse (máy chủ riêng của người dùng): app báo hồ sơ đang có, nhận lệnh nối Muse và việc làm trên Chrome rồi báo lại tình trạng.
 import type { Scheduler } from './schedule.ts';
+import { MuseLogin } from './muse-login.ts';
 import type { Service } from './service.ts';
 
 const LINK = /^(https:\/\/[\w.-]+(?::\d+)?|http:\/\/127\.0\.0\.1:\d+)\/may\/(mm_[\w-]{20,100})\/?$/, EVERY = 15_000, FAST = 3_000;
@@ -7,8 +8,8 @@ const LINK = /^(https:\/\/[\w.-]+(?::\d+)?|http:\/\/127\.0\.0\.1:\d+)\/may\/(mm_
 const hide = (s: string) => s.replace(/mv_[\w-]{10,}/g, 'mv_…');
 
 export class Hub {
-  svc: Service; sched: Scheduler; onChange: () => void; error = ''; at: number | null = null; #busy: Promise<void> | null = null; #timer: NodeJS.Timeout | null = null; #again = false; /** Trang đang mở một cuộc chat của máy này: hỏi dồn hơn. */ #fast = false; #last = 0;
-  constructor(svc: Service, sched: Scheduler, onChange: () => void = () => {}) { this.svc = svc; this.sched = sched; this.onChange = onChange; sched.onHub = () => this.#soon(); }
+  svc: Service; sched: Scheduler; #login: MuseLogin; onChange: () => void; error = ''; at: number | null = null; #busy: Promise<void> | null = null; #timer: NodeJS.Timeout | null = null; #again = false; /** Trang đang mở một cuộc chat của máy này: hỏi dồn hơn. */ #fast = false; #last = 0;
+  constructor(svc: Service, sched: Scheduler, onChange: () => void = () => {}) { this.svc = svc; this.sched = sched; this.#login = new MuseLogin(svc); this.onChange = onChange; sched.onHub = () => this.#soon(); }
   #link(): { url: string; key: string } | null { const v = this.svc.store.setting('hub'); return v ? JSON.parse(this.svc.store.secrets.open(v)) : null; }
   on() { return !!this.svc.store.setting('hub'); }
   url() { return this.#link()?.url ?? ''; }
@@ -29,8 +30,9 @@ export class Hub {
   async #do() {
     const l = this.#link(); if (!l) return; const before = this.error; this.#last = Date.now();
     try {
+      const ps = this.svc.store.profiles(), muse = await this.#login.all(ps.map((p) => p.id));
       let room = 1_500_000; const jobs = this.sched.hubJobs().filter((j) => (room -= Math.min(j.note.length, 20000) * 3 + 100) > 0), TT = { waiting: 'nhan', running: 'mo', done: 'xong', review: 'xem', error: 'loi', missed: 'loi' } as const; let r: Response;
-      const body = JSON.stringify({ may: this.sched.machine, lam: ['chrome'], dung: this.sched.paused(), hoSo: this.svc.store.profiles().map((p) => ({ id: p.id, ten: p.name })), bao: jobs.map((j) => ({ id: j.key.slice(j.key.indexOf('|') + 1), tt: TT[j.state], ghi: hide(j.note).slice(0, 20000), ...(j.state === 'running' && this.sched.draft(j.id) ? { nhap: hide(this.sched.draft(j.id)) } : {}) })) });
+      const body = JSON.stringify({ may: this.sched.machine, lam: ['chrome'], dung: this.sched.paused(), hoSo: ps.map((p) => ({ id: p.id, ten: p.name, ...(muse.has(p.id) ? { muse: muse.get(p.id) ? 1 : 0 } : {}) })), bao: jobs.map((j) => ({ id: j.key.slice(j.key.indexOf('|') + 1), tt: TT[j.state], ghi: hide(j.note).slice(0, 20000), ...(j.state === 'running' && this.sched.draft(j.id) ? { nhap: hide(this.sched.draft(j.id)) } : {}) })) });
       try { r = await fetch(l.url + '/may', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + l.key }, body, redirect: 'error', signal: AbortSignal.timeout(20000) }); } catch { throw new Error('Không gọi được trang giao việc. App sẽ tự thử lại'); }
       const d: any = await r.json().catch(() => ({}));
       if (r.status === 401) { if (this.svc.store.setting('hub')) this.svc.store.setSetting('hub', ''); throw new Error('Trang giao việc đã gỡ máy này. Hãy bấm Thêm máy trên trang rồi dán địa chỉ mới'); } // không hỏi tiếp, để máy chủ khỏi chặn
