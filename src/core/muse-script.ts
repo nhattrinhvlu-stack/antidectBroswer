@@ -1,7 +1,7 @@
 // Kịch bản có sẵn: giao một việc bằng chữ cho muse.ai rồi đọc câu trả lời. Việc nằm ở input.viec (cột Việc của Google Sheet).
 export const MUSE_FILE = 'giao-viec-muse.mjs';
 /** Mã băm các bản đã phát hành: file trong máy còn y nguyên một bản cũ thì app thay bằng bản mới, đã sửa thì để yên. */
-export const MUSE_OLD = ['fc0c8d12a54d3e5ef9ce676655dd7bc48c18e58019a11235fd851f3a72753095', 'cfabe7f8d02d055ee39f5d7cdc5c6b231408aa900b481b4cf3845de93a1ff6be', '31534a274d133d23becf6630579e8bf8227cf8b48f2ee3c9e62b969aad4757a8', '7adf1dfcd46912cc425bd9abb3a7d0386460077b16ee7b12849b4f1a61a865ef', '2f96b89a109723f0ffe539df59ebf7655d288c354ef5e24d1361920c4a124871', 'deb33a9bd54af6efabbef0072094fd10cb9853260734291ba3111132887b3516'];
+export const MUSE_OLD = ['56a784d2a98f00e8f6472bc079fc37b3feb63d1baf229a817121a069c403a74c', 'fc0c8d12a54d3e5ef9ce676655dd7bc48c18e58019a11235fd851f3a72753095', 'cfabe7f8d02d055ee39f5d7cdc5c6b231408aa900b481b4cf3845de93a1ff6be', '31534a274d133d23becf6630579e8bf8227cf8b48f2ee3c9e62b969aad4757a8', '7adf1dfcd46912cc425bd9abb3a7d0386460077b16ee7b12849b4f1a61a865ef', '2f96b89a109723f0ffe539df59ebf7655d288c354ef5e24d1361920c4a124871', 'deb33a9bd54af6efabbef0072094fd10cb9853260734291ba3111132887b3516'];
 export const MUSE_SCRIPT = String.raw`// @name Giao việc cho Muse
 // @description Mở muse.ai bằng acc đã đăng nhập trong hồ sơ, gửi nội dung việc, dặn Muse báo HOÀN TẤT, CHƯA XONG hoặc CẦN BẠN ở cuối, rồi lấy câu trả lời.
 // @input viec | Việc cần Muse làm |
@@ -26,7 +26,7 @@ const HET_LUOT = /(hết lượt|hạn mức|giới hạn sử dụng|usage limi
 // App tự dặn thêm câu này sau mỗi việc, để Muse nói rõ đã xong hay chưa thay vì app phải đoán.
 const DAN = 'Khi dừng lại, hãy ghi dòng cuối cùng theo đúng một trong ba mẫu sau (giữ nguyên chữ trong ngoặc vuông):\n[HOÀN TẤT] nếu đã làm xong toàn bộ, kèm một câu tóm tắt\n[CHƯA XONG] nếu còn phần chưa làm được hoặc bị lỗi, ghi rõ phần nào và vì sao\n[CẦN BẠN] nếu phải chờ tôi làm gì đó như đăng nhập, xác minh, cho phép, chọn, ghi rõ tôi cần làm gì\nChỉ ghi [HOÀN TẤT] khi đã làm xong thật và đã kiểm tra lại, không ghi khi mới lên kế hoạch hay còn đang làm.';
 // Muse báo chưa xong nhưng còn đang làm hoặc đang chờ trang: chưa phải là dừng.
-const CON_LAM = /(đang|chờ|sẽ|tiếp tục|still|waiting|in progress|working)/i;
+const CON_LAM = /(đang|(?<!(?:phải|cần|còn) )chờ|sẽ|tiếp tục|still|waiting|in progress|working)/i;
 const DAU = /^[\s*_>#-]*(?:\[\s*(HOÀN TẤT|CHƯA XONG|CẦN BẠN)\s*\]|(HOÀN TẤT|CHƯA XONG|CẦN BẠN)(?=[\s*_]*(?:[:.–-]|$)))[\s*_:.–-]*(.*)$/iu;
 /** Lời báo cuối cùng của Muse: { loai, y }. Không có thì null. */
 const baoCao = (chu) => { const l = chu.join('\n').normalize('NFC').split('\n'); for (let i = l.length - 1; i >= 0; i--) { const m = DAU.exec(l[i]); if (m) return { loai: (m[1] || m[2]).toUpperCase(), y: m[3].replace(/[*_\s]+$/, '') || (l[i + 1] || '').trim() }; } return null; };
@@ -90,6 +90,11 @@ export default async function ({ page, input, log, save, sleep, report }) {
       if (i >= 20 || page.isClosed() || !/context was destroyed|navigat|detached|Cannot find context/i.test(String(e))) throw e;
       await sleep(1000); if (chrome && m.isDetached()) m = page.frames().find((x) => /^https:\/\/(www\.)?muse\.ai\//.test(x.url())) || m; }
     daThay ||= s.thay; if (!s.ban && await ngoai('is working in \\d+ tab|đang hoạt động trong \\d+ tab')) s.ban = true; return s; };
+  // Tiện ích Muse tự ghi tình trạng từng việc trên Chrome: working, waiting, rồi completed, failed hoặc stopped khi đã dừng.
+  const viecMuse = () => chrome ? page.evaluate(async () => { const k = (await chrome.storage.session.get('muse.nodeRuntime'))['muse.nodeRuntime']; return (k && Array.isArray(k.tasks) ? k.tasks : []).map((x) => ({ id: String(x.browserTaskId), tt: x.displayState })); }).catch(() => []) : [];
+  let viecCu = new Set(); const TAN = /^(completed|failed|stopped)$/;
+  // Chỉ tin khi lượt này có việc trên Chrome và mọi việc đều đã dừng.
+  const daDung = (ds) => ds.some((x) => !viecCu.has(x.id)) && ds.every((x) => TAN.test(x.tt));
   // Trả về false khi việc này phải để bạn tự quyết hoặc không bấm được.
   const daCho = []; let lan = 0, truocHoi = '', choLich = false;
   const choPhep = async (h) => {
@@ -131,6 +136,7 @@ export default async function ({ page, input, log, save, sleep, report }) {
     }
   }
   chuCu = await m.evaluate((body) => [...document.querySelectorAll(body)].map((x) => x.innerText.trim()).concat([...document.querySelectorAll('img')].map((x) => x.currentSrc || x.src), [...document.querySelectorAll('a[href^="http"]')].map((x) => x.href)), BODY).catch(() => []);
+  viecCu = new Set((await viecMuse()).map((x) => x.id));
   await box.fill(gui + '\n\n---\nMã việc: ' + maViec + '. ' + DAN);
   await m.locator(ROOT + ' button[aria-label="Send"], ' + ROOT + ' button[aria-label="Gửi"]').first().click({ timeout: 15000 }).catch(() => { throw new Error('Chưa gửi việc: không bấm được nút Gửi'); });
   daGui = true;
@@ -142,6 +148,7 @@ export default async function ({ page, input, log, save, sleep, report }) {
   const het = Date.now() + phut * 60000; let dau = Date.now(), hoi = '', tu = 0, truoc = '', yen = Date.now(), kq = null, daBao = '', trangDang = '';
   while (Date.now() < het) {
     await sleep(1500);
+    const ds = await viecMuse(); for (const x of ds) if (!TAN.test(x.tt)) viecCu.delete(x.id); // việc cũ được làm tiếp thì cũng là việc của lượt này
     const s = await xem(), dau_vet = JSON.stringify([s.chu, s.anh, s.phim]), co = s.chu.length + s.anh.length + s.phim > 0;
     // Cho trang Chat thấy Muse đang trả lời tới đâu và đang ở trang nào.
     if (report && s.chu.join('\n\n') !== daBao) report(daBao = s.chu.join('\n\n'));
@@ -158,7 +165,9 @@ export default async function ({ page, input, log, save, sleep, report }) {
     if (!co) { if (Date.now() - dau > (chrome ? 300000 : 180000)) throw new Error('Đã gửi việc nhưng ' + (chrome ? 5 : 3) + ' phút Muse chưa trả lời. Xem tại ' + m.url()); continue; }
     // Có lời báo cuối thì chỉ chờ chữ đứng yên một chút; chưa có thì có thể Muse còn làm tiếp, chờ lâu hơn.
     // Trên Chrome, Muse hay nhắn "chưa xong, đang chờ trang xử lý" giữa chừng rồi làm tiếp, nên chờ thêm rồi mới tin.
-    const b = baoCao(s.chu);
+    const b = baoCao(s.chu), nghi = Date.now() - yen;
+    // Tiện ích báo Muse đã dừng thì khỏi đoán theo chữ. Vẫn chờ 20 giây phòng khi Muse làm tiếp.
+    if (chrome && nghi > Math.min(im, b ? 20000 : 60000) && (!b || b.loai === 'CHƯA XONG') && daDung(ds)) { kq = s; break; }
     if (Date.now() - yen > (!b ? im : chrome && b.loai === 'CHƯA XONG' ? (CON_LAM.test(b.y) ? im : Math.min(im, 45000)) : 6000)) { kq = s; break; }
   }
   const link = m.url(); let bao = kq && baoCao(kq.chu);
@@ -195,7 +204,7 @@ export default async function ({ page, input, log, save, sleep, report }) {
 
 /** Cùng kịch bản, mặc định làm trên trình duyệt của hồ sơ. Là file riêng để chọn được ở cột Kịch bản của Google Sheet. */
 export const MUSE_CHROME_FILE = 'giao-viec-muse-chrome.mjs';
-export const MUSE_CHROME_OLD: string[] = ['f8c8839467b3c4091df1723dcdfb4c5e45c899f1b614ef6ec2060ef12abb535e', '233293de67c291720b3f8d520572f2f34543cca24ccec0c54ba59539f0f4bae4'];
+export const MUSE_CHROME_OLD: string[] = ['bd3d74294a5bf773cbcf00484439a7707df774639540776f37cda27fc5ea4cbf', 'f8c8839467b3c4091df1723dcdfb4c5e45c899f1b614ef6ec2060ef12abb535e', '233293de67c291720b3f8d520572f2f34543cca24ccec0c54ba59539f0f4bae4'];
 export const MUSE_CHROME_SCRIPT = MUSE_SCRIPT.replace('// @name Giao việc cho Muse\n', '// @name Giao việc cho Muse, làm trên Chrome của hồ sơ\n')
   .replace(/(\/\/ @description ).*/, '$1Muse tự điều khiển trình duyệt của hồ sơ này bằng tiện ích Muse, dùng IP và các tài khoản đã đăng nhập trong hồ sơ. Hồ sơ phải gắn tiện ích Muse.')
   .replace(/(\/\/ @input phut \|.*\| )20/, (_, a) => a + '60').replace(/(\/\/ @input noi \|.*\| )cloud/, '$1chrome');
