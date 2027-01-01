@@ -26,7 +26,7 @@ async function main() {
   page.setDefaultTimeout(30000);
   try {
     const result = await mod.default({ page, context, profile: job.profile, input: job.input, index: job.index, total: job.total, outDir: job.outDir, save,
-      log: (...a: unknown[]) => send({ log: a.map(text).join(' ').slice(0, 2000) }), sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)) });
+      log: (...a: unknown[]) => send({ log: a.map(text).join(' ').slice(0, 2000) }), sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)), report: (t: unknown) => send({ draft: text(t).slice(0, 8000) }) });
     let out = ''; try { out = result === undefined ? '' : JSON.stringify(result); } catch { out = String(result); }
     await last({ done: out.slice(0, 200000) });
   } finally { await browser.close().catch(() => {}); /* chỉ ngắt điều khiển, không đóng trình duyệt */ }

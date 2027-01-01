@@ -38,6 +38,7 @@ export default async function ({ page, context, profile, input, index, total, lo
 | `log(...)` | Ghi một dòng vào nhật ký hiện trong app. Gọi ở mỗi bước chính để người dùng biết đang tới đâu. |
 | `save(tenFile, duLieu)` | Lưu file kết quả, trả về đường dẫn. Tên file tự được gắn tên hồ sơ ở trước. Chuỗi hoặc Buffer thì ghi nguyên; mảng object với đuôi `.csv` thì thành bảng mở được bằng Excel; còn lại ghi JSON. |
 | `sleep(ms)` | Chờ một khoảng thời gian. |
+| `report(chu)` | Báo đoạn kết quả có được khi kịch bản còn đang chạy; trang Chat hiện ngay đoạn này. |
 
 Giá trị `return` (nên là object nhỏ) được app ghi vào `ket-qua.json` chung cho mọi hồ sơ. Nếu việc không làm được, hãy `throw new Error('lý do rõ ràng bằng tiếng Việt')`; app sẽ ghi hồ sơ đó là lỗi và vẫn chạy các hồ sơ khác.
 

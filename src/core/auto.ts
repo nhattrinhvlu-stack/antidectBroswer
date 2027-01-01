@@ -1,7 +1,7 @@
 // Tự động hóa: thư mục kịch bản (.mjs do người dùng hoặc AI viết) và việc chạy một kịch bản trên nhiều hồ sơ.
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { MUSE_CHROME_FILE, MUSE_CHROME_OLD, MUSE_CHROME_SCRIPT, MUSE_FILE, MUSE_OLD, MUSE_SCRIPT } from './muse-script.ts';
 import type { Service } from './service.ts';
 import type { Profile } from './types.ts';
@@ -14,7 +14,7 @@ export interface RunOptions { parallel?: number; closeAfter?: boolean; timeoutMi
 /** Tiến trình con chạy runner; app dùng utilityProcess, test dùng child_process. */
 export interface Child { onMessage(fn: (m: any) => void): void; onExit(fn: (code: number | null) => void): void; kill(): void }
 
-export interface ExecJob { script: string; profile: Profile; input: Record<string, string>; outDir: string; index: number; total: number; it: RunItem; note(line: string): void; children: Set<Child>; stopped(): boolean; closeAfter?: boolean; timeoutMin?: number }
+export interface ExecJob { script: string; profile: Profile; input: Record<string, string>; outDir: string; index: number; total: number; it: RunItem; note(line: string): void; children: Set<Child>; stopped(): boolean; closeAfter?: boolean; timeoutMin?: number; /** Đoạn kết quả có được khi kịch bản còn đang chạy. */ draft?(text: string): void }
 
 const SAMPLE = `// @name Mẫu: lấy tiêu đề trang
 // @description Vào một địa chỉ, đọc tiêu đề, chụp ảnh màn hình. Dùng để thử bộ chạy.
@@ -87,12 +87,14 @@ export class Auto {
   /** Mở một hồ sơ, chạy kịch bản trên nó rồi đóng. Không ném lỗi: kết quả nằm trong it. Trả về true nếu kịch bản đã bắt đầu chạy (khi đó chạy lại có thể làm trùng việc). */
   async exec(x: ExecJob): Promise<boolean> {
       const { script, profile: p, input, outDir, index, it, note } = x; let opened = false, began = false;
+      // Việc Muse: mở hồ sơ với một tab trống và xong thì không để lại tab, để máy khỏi tải lại cả đống tab cũ.
+      const freshTabs = [MUSE_FILE, MUSE_CHROME_FILE].includes(basename(script));
       try {
         it.state = 'starting'; this.onChange();
         let ws = this.svc.session(p.id)?.wsEndpoint ?? null;
         if (!ws) {
           if (this.svc.states()[p.id]) throw new Error('Hồ sơ đang mở bằng tay. Hãy đóng nó lại để kịch bản tự mở.');
-          const r = await this.svc.start(p.id, { automation: true }); opened = true; ws = r.wsEndpoint; for (const w of r.warnings) note('Lưu ý: ' + w);
+          const r = await this.svc.start(p.id, { automation: true, freshTabs }); opened = true; ws = r.wsEndpoint; for (const w of r.warnings) note('Lưu ý: ' + w);
         }
         if (x.stopped()) throw new Error('Đã dừng');
         it.state = 'running'; began = true; this.onChange();
@@ -100,14 +102,14 @@ export class Auto {
           const arg = Buffer.from(JSON.stringify({ script, ws, profile: { id: p.id, name: p.name, folder: p.folder, tags: p.tags, notes: p.notes, phone: p.phone }, input, outDir, index, total: x.total })).toString('base64');
           const c = this.fork(arg); x.children.add(c); let settled = false;
           const timer = setTimeout(() => { it.error = `Quá ${x.timeoutMin ?? 30} phút nên bị dừng`; c.kill(); }, (x.timeoutMin ?? 30) * 6e4);
-          c.onMessage((m) => { if (typeof m?.log === 'string') note(m.log); else if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; });
+          c.onMessage((m) => { if (typeof m?.log === 'string') note(m.log); else if (typeof m?.draft === 'string') x.draft?.(m.draft); else if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; });
           /* Tin báo kết quả có thể tới sau sự kiện thoát vài mili giây (đã gặp khi chạy 2 hồ sơ cùng lúc): thoát êm mà chưa có kết quả thì chờ thêm một nhịp rồi mới kết luận. */
           c.onExit((code) => { clearTimeout(timer); x.children.delete(c); const end = () => { const mark = join(outDir, `.xong-${index}.json`); if (!settled && !it.error && !x.stopped()) try { const m = JSON.parse(readFileSync(mark, 'utf8')); if (typeof m?.done === 'string') { it.result = m.done; settled = true; } else if (typeof m?.error === 'string') it.error = m.error; } catch { /* không có file: kịch bản thoát thật */ } try { rmSync(mark, { force: true }); } catch { /* kệ */ } if (settled && !it.error) ok(); else fail(new Error(it.error || (x.stopped() ? 'Đã dừng' : `Kịch bản thoát giữa chừng (mã ${code})`))); };
             if (code === 0 && !settled && !it.error && !x.stopped()) setTimeout(end, 800); else end(); });
         });
         it.state = 'done'; note('Xong' + (it.result ? ': ' + it.result.slice(0, 300) : ''));
       } catch (e) { it.error = (e as Error).message; it.state = x.stopped() ? 'stopped' : 'error'; note('Lỗi: ' + it.error); }
-      finally { if (opened && x.closeAfter !== false) await this.svc.stop(p.id).catch(() => {}); this.onChange(); }
+      finally { if (opened && x.closeAfter !== false) { await this.svc.stop(p.id).catch(() => {}); if (freshTabs && it.state === 'done') this.svc.dropTabs(p.id); } this.onChange(); }
       return began;
   }
   stop() { this.#stopped = true; for (const c of this.#children) c.kill(); this.onChange(); }

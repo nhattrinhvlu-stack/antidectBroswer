@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { compareVersions, Engines } from './engine.ts';
 import { pickScreen } from './identity.ts';
-import { launch, dirInUse, stop, type Session } from './launcher.ts';
+import { launch, dirInUse, dropTabs, stop, type Session } from './launcher.ts';
 import { GEO_URLS, isNord, lookupGeo, parseProxy, startRelay, type Relay } from './proxy.ts';
 import { Store } from './store.ts';
 import { startUdpRelay } from './udp-relay.ts';
@@ -243,7 +243,7 @@ export class Service {
     try { this.#direct = { geo: await lookupGeo(null, this.geoUrls, 6000), at: Date.now() }; return this.#direct.geo; } catch { return null; }
   }
 
-  async start(id: string, o: { automation?: boolean } = {}): Promise<{ warnings: string[]; wsEndpoint: string | null; geo: Geo | null }> {
+  async start(id: string, o: { automation?: boolean; freshTabs?: boolean } = {}): Promise<{ warnings: string[]; wsEndpoint: string | null; geo: Geo | null }> {
     if (this.#state.has(id)) throw new Error('Hồ sơ đang mở');
     const p = this.store.profile(id); if (p.deletedAt) throw new Error('Hồ sơ đang ở thùng rác');
     this.#state.set(id, 'starting'); this.onChange();
@@ -270,7 +270,7 @@ export class Service {
         if (p.lastCountry && p.lastCountry !== geo.country) warnings.push(`Quốc gia của IP đã đổi từ ${p.lastCountry} sang ${geo.country}.`);
         if (p.timezone !== 'auto' && offset(p.timezone) !== offset(geo.timezone)) warnings.push(`Múi giờ ${p.timezone} không khớp với IP (${geo.timezone}).`);
       }
-      const s = await launch({ exe, dir: this.dir(id), profile: { ...p, engine }, geo, proxy: null, relay, debugPort: o.automation, fontsDir: this.phoneFonts, rtcIp: this.rtcIp() });
+      const s = await launch({ exe, dir: this.dir(id), profile: { ...p, engine }, geo, proxy: null, relay, debugPort: o.automation, freshTabs: o.freshTabs, fontsDir: this.phoneFonts, rtcIp: this.rtcIp() });
       this.#sessions.set(id, s); this.#state.set(id, 'running'); this.store.markOpened(id, geo);
       if (kiotEnd && relay?.swap) this.#kiotWatch(id, p.proxyId!, relay, kiotEnd);
       s.exited.then(() => { clearTimeout(this.#kiotTimers.get(id)); this.#kiotTimers.delete(id); this.#sessions.delete(id); this.#state.delete(id); this.onChange(); });
@@ -278,6 +278,8 @@ export class Service {
     } catch (e) { await relay?.close().catch(() => {}); this.#state.delete(id); this.onChange(); throw e; }
   }
   async stop(id: string) { const s = this.#sessions.get(id); if (!s) return; this.#state.set(id, 'stopping'); this.onChange(); await stop(s); }
+  /** Hồ sơ đã đóng: bỏ danh sách tab để lần sau không mở lại. */
+  dropTabs(id: string) { if (!this.#state.has(id)) dropTabs(this.dir(id)); }
   async stopAll() { await Promise.all([...this.#sessions.keys()].map((id) => this.stop(id))); }
 
   /** Chạy fn trên hồ sơ đang mở, hoặc mở ẩn trong chốc lát. Khi mở ẩn thì chặn hẳn mạng. */

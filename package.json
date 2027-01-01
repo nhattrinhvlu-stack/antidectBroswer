@@ -1,7 +1,7 @@
 {
   "name": "antidetect",
   "productName": "Antidetect",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "private": true,
   "type": "module",
   "description": "Trình quản lý nhiều hồ sơ trình duyệt tách biệt",
