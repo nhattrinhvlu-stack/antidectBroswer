@@ -192,12 +192,14 @@ export class Scheduler {
     const it: RunItem = { id: p.id, name: p.name, state: 'waiting', logs: [], result: '', error: '' }; let began = false;
     try {
       const script = this.auto.path(j.script), outDir = join(this.#outDir, day(new Date(this.now())), String(j.id)); mkdirSync(outDir, { recursive: true });
-      const timeoutMin = this.list().find((s) => s.id === j.scheduleId)?.timeoutMin ?? 30;
+      const input = JSON.parse(j.input) as Record<string, string>, muse = j.script === MUSE_CHROME_FILE ? 60 : j.script === MUSE_FILE ? 20 : 0;
+      // Kịch bản Muse tự canh giờ của nó; app chỉ dừng khi nó quá giờ đó 15 phút, để không đóng hồ sơ lúc Muse còn làm.
+      const timeoutMin = this.list().find((s) => s.id === j.scheduleId)?.timeoutMin ?? Math.max(30, muse && Math.min(Number(input.phut) || muse, 700) + (Number(input.canh) || 0) + 15);
       const note = (line: string) => { try { appendFileSync(join(outDir, 'nhat-ky.txt'), `${new Date().toLocaleTimeString('vi-VN')} [${p.name}] ${line}\n`); } catch { /* ổ đầy: vẫn chạy tiếp */ } if (this.#running.has(j.id) && !line.startsWith('Lỗi: ')) this.#note(j.id, line.slice(0, 300)); };
-      began = await this.auto.exec({ script, profile: p, input: JSON.parse(j.input), outDir, index: 0, total: 1, it, note, children: this.#children, stopped: () => this.#stopping, timeoutMin });
+      began = await this.auto.exec({ script, profile: p, input, outDir, index: 0, total: 1, it, note, children: this.#children, stopped: () => this.#stopping, timeoutMin });
     } catch (e) { it.state = 'error'; it.error = (e as Error).message; }
     if (it.state === 'done') this.#end(j.id, 'done', plain(it.result));
-    else if (began) this.#end(j.id, 'review', it.error.split('\n    at ')[0]!.replace(/^Error: /, ''));
+    else if (began) this.#end(j.id, 'review', /Target page, context or browser has been closed|Target closed/.test(it.error) ? 'Trình duyệt của hồ sơ bị đóng khi việc đang chạy. Việc có thể đã làm một phần, hãy xem lại trước khi chạy lại.' : it.error.split('\n    at ')[0]!.replace(/^Error: /, ''));
     // Chưa chạy được dòng nào của kịch bản (proxy lỗi, hồ sơ không mở được): thử lại vẫn an toàn.
     else if (this.#stopping) this.#db.prepare("UPDATE jobs SET state='waiting', startedAt=NULL, tries=tries-1, note='' WHERE id=?").run(j.id);
     else if (j.tries + 1 < TRIES) this.#db.prepare("UPDATE jobs SET state='waiting', startedAt=NULL, dueAt=?, note=? WHERE id=?").run(this.now() + 2 * MIN, `Thử lại sau 2 phút (lần ${j.tries + 1}/${TRIES}): ${it.error}`.slice(0, 500), j.id);
