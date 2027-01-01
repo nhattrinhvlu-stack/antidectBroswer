@@ -1,4 +1,4 @@
-// Trang giao việc cho Muse (máy chủ riêng của người dùng): app báo hồ sơ đang có, nhận lệnh nối Muse rồi báo lại tình trạng.
+// Trang giao việc cho Muse (máy chủ riêng của người dùng): app báo hồ sơ đang có, nhận lệnh nối Muse và việc làm trên Chrome rồi báo lại tình trạng.
 import type { Scheduler } from './schedule.ts';
 import type { Service } from './service.ts';
 
@@ -29,13 +29,15 @@ export class Hub {
   async #do() {
     const l = this.#link(); if (!l) return; const before = this.error;
     try {
-      const jobs = this.sched.hubJobs(), TT = { waiting: 'nhan', running: 'mo', done: 'xong', review: 'xem', error: 'loi', missed: 'loi' } as const; let r: Response;
-      const body = JSON.stringify({ may: this.sched.machine, dung: this.sched.paused(), hoSo: this.svc.store.profiles().map((p) => ({ id: p.id, ten: p.name })), bao: jobs.map((j) => ({ id: j.key.slice(4), tt: TT[j.state], ghi: hide(j.note).slice(0, 3000) })) });
+      let room = 1_500_000; const jobs = this.sched.hubJobs().filter((j) => (room -= Math.min(j.note.length, 20000) * 3 + 100) > 0), TT = { waiting: 'nhan', running: 'mo', done: 'xong', review: 'xem', error: 'loi', missed: 'loi' } as const; let r: Response;
+      const body = JSON.stringify({ may: this.sched.machine, lam: ['chrome'], dung: this.sched.paused(), hoSo: this.svc.store.profiles().map((p) => ({ id: p.id, ten: p.name })), bao: jobs.map((j) => ({ id: j.key.slice(j.key.indexOf('|') + 1), tt: TT[j.state], ghi: hide(j.note).slice(0, 20000) })) });
       try { r = await fetch(l.url + '/may', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + l.key }, body, redirect: 'error', signal: AbortSignal.timeout(20000) }); } catch { throw new Error('Không gọi được trang giao việc. App sẽ tự thử lại'); }
       const d: any = await r.json().catch(() => ({}));
       if (r.status === 401) { if (this.svc.store.setting('hub')) this.svc.store.setSetting('hub', ''); throw new Error('Trang giao việc đã gỡ máy này. Hãy bấm Thêm máy trên trang rồi dán địa chỉ mới'); } // không hỏi tiếp, để máy chủ khỏi chặn
       if (!r.ok || !Array.isArray(d.noi)) throw new Error(`Trang giao việc báo lỗi: ${String(d.error ?? r.status).slice(0, 200)}`);
       this.sched.hubSent(jobs); let bad = 0; for (const n of d.noi) if (typeof n?.id === 'string' && /^[\w-]{6,40}$/.test(n.id) && typeof n.hoSo === 'string' && typeof n.cau === 'string' && n.cau.length <= 5000) this.sched.hubTake(n.id, n.hoSo, n.cau); else bad++;
+      for (const v of Array.isArray(d.viec) ? d.viec : []) if (typeof v?.id === 'string' && /^[\w-]{6,40}$/.test(v.id) && typeof v.hoSo === 'string' && typeof v.noi === 'string' && v.noi.trim() && v.noi.length <= 20000) this.sched.hubTake(v.id, v.hoSo, v.noi, true); else bad++;
+      if (Array.isArray(d.bo)) this.sched.hubDrop(d.bo.filter((x: unknown) => typeof x === 'string').slice(0, 2000));
       this.error = bad ? 'Trang giao việc gửi lệnh không đọc được' : ''; this.at = Date.now();
     } catch (e) { this.error = (e as Error).message; throw e; } finally { if (before !== this.error) this.onChange(); }
   }

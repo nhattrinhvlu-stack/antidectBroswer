@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Auto, Child, RunItem } from './auto.ts';
 import { isNord } from './proxy.ts';
 import { Google, hash, parseClient, type GoogleLink } from './google.ts';
-import { MUSE_FILE } from './muse-script.ts';
+import { MUSE_CHROME_FILE, MUSE_FILE } from './muse-script.ts';
 import { findProfiles, refText } from './ref.ts';
 import type { Service } from './service.ts';
 import { appsScript, SHEET_URL, syncSheet, type SheetLog, type SheetRow, type SheetStatus, type SheetUpdate } from './sheet.ts';
@@ -35,6 +35,8 @@ const pad = (n: number) => String(n).padStart(2, '0'), day = (d: Date) => `${d.g
 const clock = (t: number | null) => { if (!t) return ''; const d = new Date(t); return `${day(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
 /** Link cuộc trò chuyện kịch bản báo về, luôn nằm cuối câu trả lời hoặc trong câu báo lỗi. */
+/** Việc do trang giao việc gửi tới: noi| là nối Muse, viec| là việc làm trên Chrome. */
+const HUB = /^(noi|viec)\|/;
 const chatOf = (s: string) => [...s.matchAll(/https:\/\/muse\.ai\/thread\/(?!new\b)[\w-]{6,}/g)].at(-1)?.[0] ?? '';
 /** Kịch bản trả về một chuỗi thì ghi đúng chuỗi đó, không kèm dấu ngoặc của JSON. */
 const plain = (s: string) => { try { const v = JSON.parse(s); return typeof v === 'string' ? v : s; } catch { return s; } };
@@ -186,7 +188,7 @@ export class Scheduler {
   #note(id: number, note: string) { this.#db.prepare('UPDATE jobs SET note=? WHERE id=?').run(note, id); this.onChange(); }
   #end(id: number, state: JobState, note: string) { this.#db.prepare('UPDATE jobs SET state=?, endedAt=?, note=?, chat=? WHERE id=?').run(state, this.now(), note.slice(0, 40000), chatOf(note), id); this.onChange(); }
   async #run(j: Job, p: Profile) {
-    this.#running.set(j.id, { job: j, profile: p }); this.#db.prepare("UPDATE jobs SET state='running', startedAt=?, tries=tries+1, note='' WHERE id=?").run(this.now(), j.id); this.onChange(); if (j.key.startsWith('noi|')) this.onHub();
+    this.#running.set(j.id, { job: j, profile: p }); this.#db.prepare("UPDATE jobs SET state='running', startedAt=?, tries=tries+1, note='' WHERE id=?").run(this.now(), j.id); this.onChange(); if (HUB.test(j.key)) this.onHub();
     const it: RunItem = { id: p.id, name: p.name, state: 'waiting', logs: [], result: '', error: '' }; let began = false;
     try {
       const script = this.auto.path(j.script), outDir = join(this.#outDir, day(new Date(this.now())), String(j.id)); mkdirSync(outDir, { recursive: true });
@@ -200,18 +202,20 @@ export class Scheduler {
     else if (this.#stopping) this.#db.prepare("UPDATE jobs SET state='waiting', startedAt=NULL, tries=tries-1, note='' WHERE id=?").run(j.id);
     else if (j.tries + 1 < TRIES) this.#db.prepare("UPDATE jobs SET state='waiting', startedAt=NULL, dueAt=?, note=? WHERE id=?").run(this.now() + 2 * MIN, `Thử lại sau 2 phút (lần ${j.tries + 1}/${TRIES}): ${it.error}`.slice(0, 500), j.id);
     else this.#end(j.id, 'error', it.error);
-    this.#running.delete(j.id); this.onChange(); if (j.key.startsWith('noi|')) this.onHub();
+    this.#running.delete(j.id); this.onChange(); if (HUB.test(j.key)) this.onHub();
   }
 
-  /** Việc nối Muse do trang giao việc yêu cầu: khóa là "noi|<mã lệnh>". */
+  /** Việc trang giao việc yêu cầu: khóa là "noi|<mã lệnh>" hoặc "viec|<mã lệnh>". */
   onHub: () => void = () => {};
   /** Các lệnh nối còn phải báo: đang chờ, đang chạy, hoặc đã xong mà trang chưa biết. */
-  hubJobs(): Job[] { return this.#db.prepare("SELECT * FROM jobs WHERE key LIKE 'noi|%' AND (state IN ('waiting','running') OR sent<>state) ORDER BY id LIMIT 500").all() as unknown as Job[]; }
+  hubJobs(): Job[] { return this.#db.prepare("SELECT * FROM jobs WHERE (key LIKE 'noi|%' OR key LIKE 'viec|%') AND (state IN ('waiting','running') OR sent<>state) ORDER BY id LIMIT 500").all() as unknown as Job[]; }
   /** Trang đã nhận báo cáo. Việc xong thì bỏ luôn câu nối vì trong đó có mã. */
-  hubSent(jobs: Job[]) { for (const j of jobs) if (j.state !== 'waiting' && j.state !== 'running') this.#db.prepare("UPDATE jobs SET sent=state, input='{}' WHERE id=? AND state=?").run(j.id, j.state); }
-  hubTake(id: string, profileId: string, text: string) {
-    const sc = this.auto.list().find((s) => s.file === MUSE_FILE), ok = !!sc && this.svc.store.profiles().some((p) => p.id === profileId), input = JSON.stringify({ ...Object.fromEntries((sc?.inputs ?? []).map((i) => [i.key, i.value])), viec: text, canh: '6' }), now = this.now();
-    this.#db.prepare('INSERT OR IGNORE INTO jobs(key,profileId,script,input,state,dueAt,endedAt,note) VALUES(?,?,?,?,?,?,?,?)').run('noi|' + id, profileId, MUSE_FILE, input, ok ? 'waiting' : 'error', now, ok ? null : now, ok ? '' : sc ? 'Hồ sơ không còn trên máy này' : 'App thiếu kịch bản Giao việc cho Muse'); this.onChange(); this.onHub();
+  hubSent(jobs: Job[]) { for (const j of jobs) if (j.state !== 'waiting' && j.state !== 'running') this.#db.prepare("UPDATE jobs SET sent=state, input=CASE WHEN key LIKE 'noi|%' THEN '{}' ELSE input END WHERE id=? AND state=?").run(j.id, j.state); } // câu nối có mã, không giữ lại
+  /** Trang đã xóa hoặc giao lại việc này: bỏ nếu chưa chạy. Việc đang chạy thì để chạy nốt. */
+  hubDrop(ids: string[]) { for (const id of ids) this.#db.prepare("UPDATE jobs SET state='missed', endedAt=?, note='Đã bỏ trên trang giao việc', sent='missed' WHERE key IN (?,?) AND state='waiting'").run(this.now(), 'noi|' + id, 'viec|' + id); for (const id of ids) this.#db.prepare("UPDATE jobs SET sent=state WHERE key IN (?,?) AND state NOT IN ('waiting','running')").run('noi|' + id, 'viec|' + id); if (ids.length) this.onChange(); }
+  hubTake(id: string, profileId: string, text: string, chrome = false) {
+    const file = chrome ? MUSE_CHROME_FILE : MUSE_FILE, sc = this.auto.list().find((s) => s.file === file), ok = !!sc && this.svc.store.profiles().some((p) => p.id === profileId), input = JSON.stringify({ ...Object.fromEntries((sc?.inputs ?? []).map((i) => [i.key, i.value])), viec: text, ...(chrome ? {} : { canh: '6' }) }), now = this.now();
+    this.#db.prepare('INSERT OR IGNORE INTO jobs(key,profileId,script,input,state,dueAt,endedAt,note) VALUES(?,?,?,?,?,?,?,?)').run((chrome ? 'viec|' : 'noi|') + id, profileId, file, input, ok ? 'waiting' : 'error', now, ok ? null : now, ok ? '' : sc ? 'Hồ sơ không còn trên máy này' : `App thiếu kịch bản ${file}`); this.onChange(); this.onHub();
   }
 
   sheetOn() { const s = this.sheet(); return !!(s.url || s.g); }
