@@ -210,7 +210,7 @@ export class Scheduler {
   /** Trang đã nhận báo cáo. Việc xong thì bỏ luôn câu nối vì trong đó có mã. */
   hubSent(jobs: Job[]) { for (const j of jobs) if (j.state !== 'waiting' && j.state !== 'running') this.#db.prepare("UPDATE jobs SET sent=state, input='{}' WHERE id=? AND state=?").run(j.id, j.state); }
   hubTake(id: string, profileId: string, text: string) {
-    const sc = this.auto.list().find((s) => s.file === MUSE_FILE), ok = !!sc && this.svc.store.profiles().some((p) => p.id === profileId), input = JSON.stringify({ ...Object.fromEntries((sc?.inputs ?? []).map((i) => [i.key, i.value])), viec: text }), now = this.now();
+    const sc = this.auto.list().find((s) => s.file === MUSE_FILE), ok = !!sc && this.svc.store.profiles().some((p) => p.id === profileId), input = JSON.stringify({ ...Object.fromEntries((sc?.inputs ?? []).map((i) => [i.key, i.value])), viec: text, canh: '6' }), now = this.now();
     this.#db.prepare('INSERT OR IGNORE INTO jobs(key,profileId,script,input,state,dueAt,endedAt,note) VALUES(?,?,?,?,?,?,?,?)').run('noi|' + id, profileId, MUSE_FILE, input, ok ? 'waiting' : 'error', now, ok ? null : now, ok ? '' : sc ? 'Hồ sơ không còn trên máy này' : 'App thiếu kịch bản Giao việc cho Muse'); this.onChange(); this.onHub();
   }
 

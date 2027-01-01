@@ -30,7 +30,7 @@ test('MCP kịch bản: đọc hướng dẫn, lưu, chạy thử thấy sai, s�
     const t3 = await on.call('script_test', { script: 'loi.mjs', profile: 'Nháp' }); assert.match(t3.text, /CHƯA ĐẠT/); assert.match(t3.text, /Lỗi: .*Timeout 1500ms/s);
     assert.match((await on.call('script_list')).text, /dem-muc\.mjs \| Đếm mục \| ô nhập: url=/); assert.match((await on.call('script_status')).text, /loi\.mjs/); assert.equal((await on.call('script_test', { script: 'khong-co.mjs', profile: 'Nháp' })).isError, true);
     const t4 = await on.call('script_test', { script: 'dem-muc.mjs', profiles: ['Nháp', 'Điện thoại'], input: { url } }); assert.match(t4.text, /Kịch bản dem-muc\.mjs: ĐẠT/); assert.match(t4.text, /Hồ sơ "Nháp": done/); assert.match(t4.text, /Hồ sơ "Điện thoại": done/, 'chạy cùng lúc trên hồ sơ máy tính và điện thoại'); assert.equal((await on.call('script_test', { script: 'dem-muc.mjs' })).isError, true, 'thiếu hồ sơ thì báo lỗi');
-    assert.deepEqual(t.svc.states(), {}, 'chạy thử xong phải đóng hồ sơ'); assert.deepEqual(auto.list().map((s) => s.file).sort(), ['dem-muc.mjs', 'giao-viec-muse.mjs', 'loi.mjs', 'mau-lay-tieu-de.mjs']);
+    assert.deepEqual(t.svc.states(), {}, 'chạy thử xong phải đóng hồ sơ'); assert.deepEqual(auto.list().map((s) => s.file).sort(), ['dem-muc.mjs', 'giao-viec-muse-chrome.mjs', 'giao-viec-muse.mjs', 'loi.mjs', 'mau-lay-tieu-de.mjs']);
     const r = await fetch(`http://127.0.0.1:${(api.address() as any).port}/v1/scripts/dem-muc.mjs/run`, { method: 'POST', headers: { authorization: 'Bearer tok' }, body: JSON.stringify({ profiles: ['khong-co'] }) }); assert.equal(r.status, 404);
   } finally { await off.end(); await on.end(); page.close(); api.closeAllConnections(); api.close(); await t.dispose(); geo.close(); }
 });

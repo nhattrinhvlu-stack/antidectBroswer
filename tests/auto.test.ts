@@ -12,7 +12,7 @@ test('đọc phần đầu kịch bản: tên, mô tả, ô nhập; bỏ ô sai 
 
 test('chạy kịch bản trên 3 hồ sơ: kết quả, file lưu, nhật ký, lỗi của một hồ sơ không chặn hồ sơ khác; Dừng thì tắt hẳn', async () => {
   const web = await site(), t = tempService([web.url + '/geo']); try {
-    const auto = new Auto(t.svc, t.dir, child); assert.deepEqual(auto.list().map((s) => s.file), ['giao-viec-muse.mjs', 'mau-lay-tieu-de.mjs']);
+    const auto = new Auto(t.svc, t.dir, child); assert.deepEqual(auto.list().map((s) => s.file), ['giao-viec-muse-chrome.mjs', 'giao-viec-muse.mjs', 'mau-lay-tieu-de.mjs']);
     assert.throws(() => auto.saveScript('x', 'console.log(1)'), /export default/);
     const file = auto.saveScript('Thử Chạy', '```js\n// @name Thử chạy\n// @input url | Địa chỉ | ' + web.url + "/x\nimport { basename } from 'node:path';\nexport default async function ({ page, profile, input, index, total, log, save, sleep }) {\n  if (profile.name === 'B') throw new Error('cố ý lỗi');\n  await page.goto(input.url); await sleep(50); log('đã vào', { i: index, n: total });\n  const f = save('bang.csv', [{ ten: profile.name, 'ghi chú': 'a,\"b\"' }]); save('anh.png', await page.screenshot());\n  return { title: await page.title(), file: basename(f) };\n}\n```");
     assert.equal(file, 'thử-chạy.mjs'); assert.throws(() => auto.saveScript('Thử Chạy', 'export default async function () {}'), /Đã có kịch bản/);
@@ -31,6 +31,6 @@ test('chạy kịch bản trên 3 hồ sơ: kết quả, file lưu, nhật ký, 
     auto.stop(); const r2 = await auto.done(); assert.deepEqual(r2.items.map((i) => i.state), ['stopped', 'stopped']); assert.deepEqual(t.svc.states(), {});
 
     await t.svc.start(ps[0]!.id); auto.run(file, [ps[0]!.id], { url: web.url + '/x' }); const r3 = await auto.done();
-    assert.match(r3.items[0]!.error, /đang mở bằng tay/); assert.equal(t.svc.states()[ps[0]!.id], 'running', 'không được đóng hồ sơ người dùng tự mở'); assert.ok(existsSync(auto.dir) && readdirSync(auto.dir).length === 4);
+    assert.match(r3.items[0]!.error, /đang mở bằng tay/); assert.equal(t.svc.states()[ps[0]!.id], 'running', 'không được đóng hồ sơ người dùng tự mở'); assert.ok(existsSync(auto.dir) && readdirSync(auto.dir).length === 5);
   } finally { await t.dispose(); web.close(); }
 });

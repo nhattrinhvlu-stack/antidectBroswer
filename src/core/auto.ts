@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { MUSE_FILE, MUSE_OLD, MUSE_SCRIPT } from './muse-script.ts';
+import { MUSE_CHROME_FILE, MUSE_CHROME_OLD, MUSE_CHROME_SCRIPT, MUSE_FILE, MUSE_OLD, MUSE_SCRIPT } from './muse-script.ts';
 import type { Service } from './service.ts';
 import type { Profile } from './types.ts';
 
@@ -47,8 +47,11 @@ export class Auto {
     this.svc = svc; this.dataDir = dataDir; this.fork = fork; this.onChange = onChange; this.dir = join(dataDir, 'scripts');
     if (!existsSync(this.dir)) { mkdirSync(this.dir, { recursive: true }); writeFileSync(join(this.dir, 'mau-lay-tieu-de.mjs'), SAMPLE); }
     // Chỉ thêm một lần: người dùng sửa hay xóa file này thì app không ghi đè.
-    if (!svc.store.setting('museScript')) { if (!existsSync(join(this.dir, MUSE_FILE))) writeFileSync(join(this.dir, MUSE_FILE), MUSE_SCRIPT); svc.store.setSetting('museScript', '1'); }
-    else { const f = join(this.dir, MUSE_FILE); try { if (MUSE_OLD.includes(createHash('sha256').update(readFileSync(f)).digest('hex'))) writeFileSync(f, MUSE_SCRIPT); } catch { /* người dùng đã xóa file */ } }
+    for (const [key, file, body, old] of [['museScript', MUSE_FILE, MUSE_SCRIPT, MUSE_OLD], ['museChromeScript', MUSE_CHROME_FILE, MUSE_CHROME_SCRIPT, MUSE_CHROME_OLD]] as const) {
+      const f = join(this.dir, file);
+      if (!svc.store.setting(key)) { if (!existsSync(f)) writeFileSync(f, body); svc.store.setSetting(key, '1'); }
+      else try { if (old.includes(createHash('sha256').update(readFileSync(f)).digest('hex'))) writeFileSync(f, body); } catch { /* người dùng đã xóa file */ }
+    }
   }
   list(): ScriptInfo[] { return readdirSync(this.dir).filter((f) => /\.mjs$/i.test(f)).sort((a, b) => a.localeCompare(b, 'vi')).map((f) => { try { return parseHeader(f, readFileSync(join(this.dir, f), 'utf8')); } catch { return parseHeader(f, ''); } }); }
   path(file: string) { if (!/^[^\\/:*?"<>|]+\.mjs$/i.test(file) || !existsSync(join(this.dir, file))) throw new Error('Không có kịch bản ' + file); return join(this.dir, file); }

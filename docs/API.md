@@ -90,6 +90,10 @@ Cột Hồ sơ nhận ID ngắn chép từ app (`#a1b2c3d4`, phía sau ghi gì c
 
 Nối Google Sheet: mục Lịch, bấm **Đăng nhập Google và chọn bảng** (hoặc **Tạo bảng mới**). Lần đầu trên mỗi máy, app hỏi file mã ứng dụng: file JSON loại Desktop app tạo ở Google Cloud, đã bật Google Sheets API, Google Drive API và Google Picker API. App chỉ được dùng bảng bạn chọn hoặc bảng app tạo. Mã ứng dụng còn ở trạng thái Testing thì cứ 7 ngày phải đăng nhập lại, và chỉ email trong danh sách Test users đăng nhập được. Cách nối bằng Apps Script vẫn dùng được. Cột Máy cho biết máy nào đã nhận dòng đó. Cột Cuộc trò chuyện (chỉ có khi nối bằng đăng nhập Google): app ghi link sau mỗi việc Muse làm một lần. Dòng có link mà ô Trạng thái trống thì app mở lại đúng hồ sơ, nhắn nội dung cột Việc vào chat đó; muốn chat mới thì xóa link.
 
+Muse làm việc ở hai chỗ, chọn ở cột Kịch bản. `giao-viec-muse`: trên máy cloud của Muse. `giao-viec-muse-chrome`: ngay trong trình duyệt của hồ sơ, dùng IP và các tài khoản đã đăng nhập ở đó. Cách này cần gắn tiện ích Muse cho hồ sơ: mục Tiện ích, dán link `https://chromewebstore.google.com/detail/jnakhhjmpmoohbjgfccbccfoifnmbdjd`. App chỉ tính là xong khi Muse thôi điều khiển tab và đã báo `[HOÀN TẤT]`; ảnh trang cuối được lưu cùng kết quả.
+
+Khi Muse hỏi quyền, kịch bản Giao việc cho Muse tự bấm cho phép mọi thứ (`cho_phep` = `co`, mặc định), kể cả mua và xóa. Với lịch chạy trên máy cloud của Muse, nó chọn "Luôn cho phép nhiệm vụ đã lên lịch này". Đặt `tru` để tự bấm trừ mua hàng, mật khẩu và xóa; đặt `khong` để bạn tự bấm hết. Những gì app đã cho phép được ghi ở cuối câu trả lời.
+
 Cột Ngày của Google Sheet nhận: để trống (làm một lần), `05/01/2027`, `05/01/2027 - 10/01/2027`, `Mỗi ngày`, `T2, T4, T6`, `Mùng 1, 15 hằng tháng`. Mỗi lượt chạy xong được ghi thêm vào trang tính Nhật ký. Ghi `Dừng` vào ô Trạng thái để bỏ một dòng. Khung giờ trôi qua lúc app tắt thì ghi Lỡ hẹn, không làm bù.
 
 ## Mã lỗi
