@@ -1,7 +1,7 @@
 // Kịch bản có sẵn: giao một việc bằng chữ cho muse.ai rồi đọc câu trả lời. Việc nằm ở input.viec (cột Việc của Google Sheet).
 export const MUSE_FILE = 'giao-viec-muse.mjs';
 /** Mã băm các bản đã phát hành: file trong máy còn y nguyên một bản cũ thì app thay bằng bản mới, đã sửa thì để yên. */
-export const MUSE_OLD = ['56a784d2a98f00e8f6472bc079fc37b3feb63d1baf229a817121a069c403a74c', 'fc0c8d12a54d3e5ef9ce676655dd7bc48c18e58019a11235fd851f3a72753095', 'cfabe7f8d02d055ee39f5d7cdc5c6b231408aa900b481b4cf3845de93a1ff6be', '31534a274d133d23becf6630579e8bf8227cf8b48f2ee3c9e62b969aad4757a8', '7adf1dfcd46912cc425bd9abb3a7d0386460077b16ee7b12849b4f1a61a865ef', '2f96b89a109723f0ffe539df59ebf7655d288c354ef5e24d1361920c4a124871', 'deb33a9bd54af6efabbef0072094fd10cb9853260734291ba3111132887b3516'];
+export const MUSE_OLD = ['56a784d2a98f00e8f6472bc079fc37b3feb63d1baf229a817121a069c403a74c', 'fc0c8d12a54d3e5ef9ce676655dd7bc48c18e58019a11235fd851f3a72753095', 'cfabe7f8d02d055ee39f5d7cdc5c6b231408aa900b481b4cf3845de93a1ff6be', '31534a274d133d23becf6630579e8bf8227cf8b48f2ee3c9e62b969aad4757a8', '7adf1dfcd46912cc425bd9abb3a7d0386460077b16ee7b12849b4f1a61a865ef', '2f96b89a109723f0ffe539df59ebf7655d288c354ef5e24d1361920c4a124871', 'deb33a9bd54af6efabbef0072094fd10cb9853260734291ba3111132887b3516', '7848ba58b62da21c226c80ba4e08b3ae568cc6d0e13752a40080d77295387cf2'];
 export const MUSE_SCRIPT = String.raw`// @name Giao việc cho Muse
 // @description Mở muse.ai bằng acc đã đăng nhập trong hồ sơ, gửi nội dung việc, dặn Muse báo HOÀN TẤT, CHƯA XONG hoặc CẦN BẠN ở cuối, rồi lấy câu trả lời.
 // @input viec | Việc cần Muse làm |
@@ -25,6 +25,8 @@ const HET_LUOT = /(hết lượt|hạn mức|giới hạn sử dụng|usage limi
 
 // App tự dặn thêm câu này sau mỗi việc, để Muse nói rõ đã xong hay chưa thay vì app phải đoán.
 const DAN = 'Khi dừng lại, hãy ghi dòng cuối cùng theo đúng một trong ba mẫu sau (giữ nguyên chữ trong ngoặc vuông):\n[HOÀN TẤT] nếu đã làm xong toàn bộ, kèm một câu tóm tắt\n[CHƯA XONG] nếu còn phần chưa làm được hoặc bị lỗi, ghi rõ phần nào và vì sao\n[CẦN BẠN] nếu phải chờ tôi làm gì đó như đăng nhập, xác minh, cho phép, chọn, ghi rõ tôi cần làm gì\nChỉ ghi [HOÀN TẤT] khi đã làm xong thật và đã kiểm tra lại, không ghi khi mới lên kế hoạch hay còn đang làm.';
+// Link tệp đính kèm từ trang giao việc. Tải về rồi gắn thẳng vào tin nhắn để Muse thấy ngay.
+const TEP = /(?:https:\/\/[\w.-]+(?::\d+)?|http:\/\/127\.0\.0\.1:\d+)\/tep\/[\w-]{32}\/[\w.-]+/g, GO = ROOT + ' button[aria-label="Remove attachment"], ' + ROOT + ' button[aria-label="Remove file"], ' + ROOT + ' button[aria-label="Gỡ file đính kèm"]';
 // Muse báo chưa xong nhưng còn đang làm hoặc đang chờ trang: chưa phải là dừng.
 const CON_LAM = /(đang|(?<!(?:phải|cần|còn) )chờ|sẽ|tiếp tục|still|waiting|in progress|working)/i;
 const DAU = /^[\s*_>#-]*(?:\[\s*(HOÀN TẤT|CHƯA XONG|CẦN BẠN)\s*\]|(HOÀN TẤT|CHƯA XONG|CẦN BẠN)(?=[\s*_]*(?:[:.–-]|$)))[\s*_:.–-]*(.*)$/iu;
@@ -67,7 +69,7 @@ export default async function ({ page, input, log, save, sleep, report }) {
   const xemTrang = () => m.evaluate(([user, body, root, duyet, ma, daThay, cu]) => {
     const bong = [...document.querySelectorAll(user)], tin = ma ? bong.filter((x) => x.textContent.includes(ma)).pop() : null, u = tin || (!ma || daThay ? bong.pop() : null);
     // Chat dài thì tin vừa gửi có thể không còn trong trang; khi đó mọi thứ đang hiện đều nằm sau nó. Chưa từng thấy nó thì chỉ tính những gì mới.
-    const sau = (e) => u ? !!(u.compareDocumentPosition(e) & 4) : !!ma, moi = (x) => !ma || tin || daThay || !cu.includes(x);
+    const sau = (e) => u ? !u.contains(e) && !!(u.compareDocumentPosition(e) & 4) : !!ma, moi = (x) => !ma || tin || daThay || !cu.includes(x);
     const a = [...document.querySelectorAll(body)].filter(sau).filter((x) => moi(x.innerText.trim()));
     const ban = a.some((x) => x.querySelector('[data-hatch-markdown-streaming="true"]')) || !!document.querySelector(root + ' button[aria-label="Stop"], ' + root + ' button[aria-label="Dừng"]')
       || [...document.querySelectorAll('span,p,div')].some((x) => !x.children.length && /^(Working|Running|In progress|Đang làm việc|Đang hoạt động|Đang chạy|Đang thực hiện)(\s*·.*)?$/.test((x.textContent || '').trim()) && !x.closest(body) && sau(x));
@@ -82,7 +84,7 @@ export default async function ({ page, input, log, save, sleep, report }) {
     window.__hoi = hoi || null;
     return { thay: !!tin, hoi: hoi ? hoi.innerText.replace(/\s+/g, ' ').trim().slice(0, 300) || 'không đọc được nội dung' : '', chu: a.map((x) => x.innerText.trim()).filter(Boolean), ban, anh: [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-image"] img')].filter(sau).map((x) => x.currentSrc || x.src).filter(moi), phim: [...document.querySelectorAll('[data-testid="hatch-chat-attachment-presentation-video"]')].filter(sau).length,
       // Muse để đường link trong thẻ riêng, không nằm trong chữ của câu trả lời.
-      link: [...new Set([...document.querySelectorAll('a[href^="http"]')].filter(sau).map((x) => { try { const q = new URL(x.href); return q.hostname === 'l.meta.ai' ? q.searchParams.get('u') || x.href : x.href; } catch { return x.href; } }).filter((h) => !/^https:\/\/([\w-]+\.)*muse\.ai\//.test(h) && moi(h)))].slice(0, 30) };
+      link: [...new Set([...document.querySelectorAll('a[href^="http"]')].filter(sau).map((x) => { try { const q = new URL(x.href); return q.hostname === 'l.meta.ai' ? q.searchParams.get('u') || x.href : x.href; } catch { return x.href; } }).filter((h) => !/^https:\/\/([\w-]+\.)*muse\.ai\//.test(h) && !/\/tep\/[\w-]{32}\//.test(h) && moi(h)))].slice(0, 30) };
   }, [USER, BODY, ROOT, DUYET, daGui ? maViec : '', daThay, chuCu]);
   // Muse còn điều khiển tab nào trong Chrome thì coi như đang làm.
   const xem = async () => {
@@ -137,11 +139,23 @@ export default async function ({ page, input, log, save, sleep, report }) {
   }
   chuCu = await m.evaluate((body) => [...document.querySelectorAll(body)].map((x) => x.innerText.trim()).concat([...document.querySelectorAll('img')].map((x) => x.currentSrc || x.src), [...document.querySelectorAll('a[href^="http"]')].map((x) => x.href)), BODY).catch(() => []);
   viecCu = new Set((await viecMuse()).map((x) => x.id));
-  await box.fill(gui + '\n\n---\nMã việc: ' + maViec + '. ' + DAN);
-  await m.locator(ROOT + ' button[aria-label="Send"], ' + ROOT + ' button[aria-label="Gửi"]').first().click({ timeout: 15000 }).catch(() => { throw new Error('Chưa gửi việc: không bấm được nút Gửi'); });
+  // Gắn tệp không được thì vẫn gửi: trong việc đã có link để Muse tự tải.
+  const link0 = [...new Set(viec.match(TEP) || [])].slice(0, 10); let soTep = 0;
+  if (link0.length) try {
+    const tep = []; let tong = 0;
+    for (const l of link0) { const r = await fetch(l, { redirect: 'error', signal: AbortSignal.timeout(120000) }); if (!r.ok) throw new Error('máy chủ báo ' + r.status); const d = Buffer.from(await r.arrayBuffer()); if ((tong += d.length) > 48e6) throw new Error('các tệp quá lớn'); tep.push({ name: l.split('/').pop(), mimeType: (r.headers.get('content-type') || 'application/octet-stream').split(';')[0], buffer: d }); }
+    const o = m.locator(ROOT + ' input[type="file"]').first(); await o.waitFor({ state: 'attached', timeout: 10000 });
+    for (let i = 0; i < 20 && await m.locator(GO).count(); i++) { await m.locator(GO).first().click({ timeout: 3000 }); await sleep(200); } // tệp còn sót từ lần trước
+    await box.fill(gui); const truocTep = await m.locator(ROOT + ' button').count(); await o.setInputFiles(tep, { timeout: 60000 });
+    for (let i = 0; i < 40 && await m.locator(ROOT + ' button').count() < truocTep + tep.length; i++) await sleep(250);
+    if (await m.locator(ROOT + ' button').count() < truocTep + tep.length) throw new Error('Muse không nhận hết tệp');
+    soTep = tep.length; log('Đã đính kèm ' + soTep + ' tệp');
+  } catch (e) { log('Không gắn thẳng được tệp (' + String(e.message || e).split('\n')[0].slice(0, 120) + '), Muse sẽ tải từ link'); }
+  await box.fill(gui + (soTep ? '\n(Các tệp này tôi cũng đã đính kèm ngay trong tin nhắn.)' : '') + '\n\n---\nMã việc: ' + maViec + '. ' + DAN);
+  await m.locator(ROOT + ' button[aria-label="Send"], ' + ROOT + ' button[aria-label="Gửi"]').first().click({ timeout: soTep ? 120000 : 15000 }).catch(() => { throw new Error('Chưa gửi việc: không bấm được nút Gửi'); });
   daGui = true;
   // Muse có thể nhảy sang tab khác ngay khi nhận việc, làm khung chat nằm khuất. Không thấy tin nhắn thì vẫn chờ: đóng hồ sơ lúc này là cắt ngang việc.
-  for (const toi = Date.now() + 40000; Date.now() < toi;) { const s = await xem(); if (s.thay || s.chu.length || s.hoi || (s.ban && Date.now() > toi - 30000)) break; await sleep(500); }
+  for (const toi = Date.now() + (soTep ? 150000 : 40000); Date.now() < toi;) { const s = await xem(); if (s.thay || s.chu.length || s.hoi || (s.ban && Date.now() > toi - 30000)) break; await sleep(500); }
   if (!daThay) { if ((await box.inputValue({ timeout: 3000 }).catch(() => '')).includes(maViec)) throw new Error('Chưa gửi việc: đã bấm Gửi nhưng tin nhắn vẫn nằm trong ô nhập của Muse'); log('Chưa thấy tin nhắn vừa gửi trong khung chat, vẫn chờ Muse làm'); }
   log(cu ? 'Đã nhắn tiếp, chờ Muse' : 'Đã gửi việc, chờ Muse');
 
@@ -204,7 +218,7 @@ export default async function ({ page, input, log, save, sleep, report }) {
 
 /** Cùng kịch bản, mặc định làm trên trình duyệt của hồ sơ. Là file riêng để chọn được ở cột Kịch bản của Google Sheet. */
 export const MUSE_CHROME_FILE = 'giao-viec-muse-chrome.mjs';
-export const MUSE_CHROME_OLD: string[] = ['bd3d74294a5bf773cbcf00484439a7707df774639540776f37cda27fc5ea4cbf', 'f8c8839467b3c4091df1723dcdfb4c5e45c899f1b614ef6ec2060ef12abb535e', '233293de67c291720b3f8d520572f2f34543cca24ccec0c54ba59539f0f4bae4'];
+export const MUSE_CHROME_OLD: string[] = ['bd3d74294a5bf773cbcf00484439a7707df774639540776f37cda27fc5ea4cbf', 'f8c8839467b3c4091df1723dcdfb4c5e45c899f1b614ef6ec2060ef12abb535e', '233293de67c291720b3f8d520572f2f34543cca24ccec0c54ba59539f0f4bae4', '3d19c2d0e76557723f2841bf91e42e6eeaeb86aa780b59f193127425a32ad30c'];
 export const MUSE_CHROME_SCRIPT = MUSE_SCRIPT.replace('// @name Giao việc cho Muse\n', '// @name Giao việc cho Muse, làm trên Chrome của hồ sơ\n')
   .replace(/(\/\/ @description ).*/, '$1Muse tự điều khiển trình duyệt của hồ sơ này bằng tiện ích Muse, dùng IP và các tài khoản đã đăng nhập trong hồ sơ. Hồ sơ phải gắn tiện ích Muse.')
   .replace(/(\/\/ @input phut \|.*\| )20/, (_, a) => a + '60').replace(/(\/\/ @input noi \|.*\| )cloud/, '$1chrome');
